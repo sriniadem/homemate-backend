@@ -1,0 +1,5 @@
+# Keep LF everywhere so SQL, YAML and shell files are identical across Windows/macOS/Linux and containers.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
