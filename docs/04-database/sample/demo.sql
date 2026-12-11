@@ -31,9 +31,10 @@ INSERT INTO plan_entitlements (plan_id, feature, enabled, limit_value) VALUES
   ('a0000000-0000-4000-8000-000000000003', 'STORAGE_BYTES',               true,  10737418240);
 
 -- Demo homeowner.
-INSERT INTO users (id, issuer, subject, email, display_name) VALUES
+-- email_encrypted stays NULL: valid ciphertext can only be produced by the application's FieldEncryptionService.
+INSERT INTO users (id, issuer, subject, display_name) VALUES
   ('b0000000-0000-4000-8000-000000000001', 'https://cognito-idp.local.example/demo', 'demo-subject-0001',
-   'demo.owner@example.com', 'Demo Owner');
+   'Demo Owner');
 
 INSERT INTO user_preferences (user_id) VALUES ('b0000000-0000-4000-8000-000000000001');
 INSERT INTO notification_preferences (user_id) VALUES ('b0000000-0000-4000-8000-000000000001');

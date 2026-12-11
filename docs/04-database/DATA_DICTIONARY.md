@@ -3,7 +3,7 @@ All definitions below are authoritative SQL fragments; see migrations for execut
 
 ## users
 ```sql
-id uuid PRIMARY KEY DEFAULT gen_random_uuid(), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0 CHECK (version >= 0), issuer text NOT NULL, subject text NOT NULL, email text, display_name text, status text NOT NULL DEFAULT 'ACTIVE', UNIQUE(issuer,subject), CHECK (status IN ('ACTIVE','DELETING','DISABLED'))
+id uuid PRIMARY KEY DEFAULT gen_random_uuid(), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), version bigint NOT NULL DEFAULT 0 CHECK (version >= 0), issuer text NOT NULL, subject text NOT NULL, email_encrypted bytea CHECK (octet_length(email_encrypted) BETWEEN 1 AND 4096), display_name text,  -- email_encrypted replaces plaintext email in V18 (ADR-018) status text NOT NULL DEFAULT 'ACTIVE', UNIQUE(issuer,subject), CHECK (status IN ('ACTIVE','DELETING','DISABLED'))
 ```
 
 ## user_preferences

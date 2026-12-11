@@ -43,6 +43,18 @@ Expo Router auth/onboarding/tabs and feature routes. src/api, components, featur
 ## 7. Security and identity
 Cognito authorization code + PKCE, no mobile client secrets. Validate issuer, expiry, token_use, client/audience binding and scopes. Server verifies active membership and operation-specific role; OWNER only for customer MVP, platform ADMIN separate. Subscription entitlements independent. Private subnets, security groups, TLS, WAF, least-privilege IAM, KMS encryption, Secrets Manager, redacted logs. Parameterized SQL, outbound allowlists against SSRF, upload quarantine and malware scanning, rate limits, dependency scanning. No arbitrary model SQL or tool access. Treat uploaded text as untrusted. Account deletion coordinates Cognito, DB, S3 versions, embeddings, conversations, queues, devices and backup retention. Verify provider privacy terms before launch.
 
+### 7.1 Field-level encryption (ADR-018, approved 2026-12-11)
+Sensitive personal fields are encrypted by the application before storage, on top of RDS/S3 storage encryption. MVP scope: user email (`users.email_encrypted`); extending to further fields requires a decision.
+- **Single component.** `com.homemate.security.crypto.FieldEncryptionService` (`encrypt(plaintext, context)` / `decrypt(ciphertext, context)`) is the only code that encrypts or decrypts. Entities use it through a JPA `AttributeConverter` or explicit service calls; an ArchUnit rule forbids KMS and crypto APIs anywhere else.
+- **Mechanism.** AWS Encryption SDK for Java with a KMS keyring on a dedicated customer-managed key (`alias/homemate-field-encryption`, automatic rotation), committing algorithm suite without signatures (`AES_256_GCM_HKDF_SHA512_COMMIT_KEY`). Ciphertext is the SDK's self-describing message, stored as `bytea`, so key rotation needs no schema change.
+- **Binding.** Encryption context `{table, column, id}` binds each ciphertext to its row; a value copied to another row fails to decrypt. Row IDs are generated in the application before insert.
+- **When to decrypt.** Only to return the value to its owner (e.g. `GET /users/me`) or when the system must use it (e.g. sending an email through SES). Plaintext is never logged, put in shared caches, outbox/event payloads, audit metadata or AI prompts. A decryption failure returns `500 INTERNAL_ERROR`, raises an alert and never returns ciphertext.
+- **Search.** Encrypted fields are not indexed or searchable; support lookup by email goes through Cognito (email → `sub`).
+- **Access.** Runtime role: `kms:GenerateDataKey` and `kms:Decrypt` on this key only; migration role has none. KMS calls are audited in CloudTrail.
+- **Cost and latency.** One KMS call per encrypt/decrypt is acceptable at MVP volume; revisit caching or a hierarchical keyring if load requires.
+- **Local and test.** A raw AES keyring with a local-only key from `.env`; never deployed.
+- **Email source.** A Cognito pre-token-generation trigger adds the verified `email` claim to the access token; the API encrypts and stores it at registration and refreshes it when the claim changes. Cognito remains the identity system of record for email.
+
 ## 8. Document pipeline
 Authorize upload and reserve allowance → unique short-lived signed request → private quarantine S3 → verify bytes/type/key → scan → register clean version → optional consented AI job. Keys use property/document UUIDs, not names or addresses. Authorized signed download only. Lifecycle cleanup and audit; delete derived content with source. Malware scanning implementation pending.
 
@@ -71,7 +83,7 @@ Protected main, short-lived branches, PR review. GitHub Actions: build/test/scan
 Illustrative lean beta $100–250/month, HA $250–600+/month, excluding AI/OCR, separate environments and fees. Example $280 infrastructure: ECS 65, RDS 85, ALB/WAF 35, networking 45, S3 10, monitoring 20, auth/messaging 10, miscellaneous 10. Not live quotations. Scale API and worker independently; add distributed cache, DB upgrades/read replicas or extract AI service only when measured demand warrants. Future household sharing, landlord/renter roles, marketplace, smart-home and bank adapters are not MVP implementation.
 
 ## 16. Architecture decision register
-ADR-001 modular monolith; 002 Java 21; 003 PostgreSQL/pgvector; 004 Cognito; 005 private S3; 006 SQS; 007 outbox; 008 React Native/Expo; 009 property-aware RAG; 010 confirmed AI actions; 011 RevenueCat; 012 ECS; 013 Terraform; 014 GitHub Actions; 015 defer Redis; 016 property isolation; 017 online-first.
+ADR-001 modular monolith; 002 Java 21; 003 PostgreSQL/pgvector; 004 Cognito; 005 private S3; 006 SQS; 007 outbox; 008 React Native/Expo; 009 property-aware RAG; 010 confirmed AI actions; 011 RevenueCat; 012 ECS; 013 Terraform; 014 GitHub Actions; 015 defer Redis; 016 property isolation; 017 online-first; 018 centralized application-level field encryption (section 7.1).
 
 ## 17. Open decisions and implementation status
 Exact dependency versions, model selection, live AWS pricing, malware scanning, retention, egress design, capacity and security testing pending. Architecture approved as design, not deployed or production-certified. This is a consolidated Markdown reconstruction of the approved architecture, with Step 4 schema decisions referenced explicitly.

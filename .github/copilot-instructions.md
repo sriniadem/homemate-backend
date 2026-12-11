@@ -112,6 +112,7 @@ If documents contain conflicting requirements, identify the conflict and request
 - Protect against SSRF, SQL injection and prompt injection.
 - Enforce subscription limits on the backend.
 - Require explicit user confirmation before executing AI-suggested actions.
+- Encrypt sensitive personal fields (currently user email) only through the central FieldEncryptionService (ADR-018); decrypt only to show the value to its owner or when the system must use it; never log, cache or send decrypted values to AI providers.
 
 ## Database standards
 
@@ -154,7 +155,7 @@ Before implementing a feature:
 - Step 2: UI/UX and brand identity — Approved
 - Step 3: System architecture — Approved
 - Step 4: Database design — Created and validated locally (PostgreSQL 17 + pgvector: migrate, validate, demo seed, constraint checks); load and concurrency testing pending
-- Step 5: REST API contracts — Pending
+- Step 5: REST API contracts — In progress (slice 1: users and properties approved)
 - Step 6: Project setup — Pending
 - Step 7: Backend implementation — Pending
 - Step 8: Mobile implementation — Pending
