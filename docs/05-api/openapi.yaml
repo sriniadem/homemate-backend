@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.1.0
+  version: 1.2.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
     Slice 1 (approved 2026-12-11): FR-01 user management, FR-02 property management.
     Slice 2 (approved 2026-12-11): FR-04 appliances and home systems, FR-05 warranties.
+    Slice 3 (approved 2026-12-11): FR-06 document vault.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -27,6 +28,10 @@ tags:
     description: FR-04 — home systems of a property (HVAC, roof, plumbing, ...)
   - name: Warranties
     description: FR-05 — warranties covering an appliance or a home system
+  - name: Documents
+    description: FR-06 — document vault (metadata, versions, downloads)
+  - name: Document uploads
+    description: FR-06 — signed direct-to-storage uploads, verification and malware scanning
 
 paths:
   /users/me:
@@ -861,6 +866,310 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 3: FR-06 documents =======================
+  /properties/{propertyId}/documents:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: List documents of a property
+      description: |
+        Excludes deleted documents. Ordered by updatedAt descending, then id. `q` matches the title
+        case-insensitively; titles are encrypted, so matching happens in the API after decryption within this property.
+      parameters:
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/DocumentCategory' }
+        - name: applianceId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: homeSystemId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/DocumentStatus' }
+        - name: q
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 120 }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of documents
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Documents]
+      operationId: createDocument
+      summary: Create a document (metadata only)
+      description: |
+        Step 1 of adding a file: creates the document with status AWAITING_UPLOAD. The file is then sent through
+        POST .../uploads. Documents that never receive a clean version are removed after 24 hours.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DocumentCreateRequest' }
+      responses:
+        '201':
+          description: Document created
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/documents/{documentId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Get a document
+      responses:
+        '200':
+          description: Document
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Documents]
+      operationId: updateDocument
+      summary: Update document metadata
+      description: Merge-patch of title, category and item link. After the patch at most one of applianceId and homeSystemId may be set (400 VALIDATION_FAILED otherwise); to move a link, set the old one to null in the same request.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DocumentUpdateRequest' }
+      responses:
+        '200':
+          description: Updated document
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Documents]
+      operationId: deleteDocument
+      summary: Delete a document and everything derived from it
+      description: |
+        Immediately hides the document and refuses downloads, then purges asynchronously: all stored file versions,
+        pending uploads, text chunks and embeddings, inspection analyses and findings. Warranties and expenses that
+        referenced it are unlinked; maintenance tasks created from its findings are kept but lose the finding link.
+        Storage used by its versions is released. Not reversible.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '202':
+          description: Deletion accepted; the document is no longer visible
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/documents/{documentId}/uploads:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [Document uploads]
+      operationId: createDocumentUpload
+      summary: Request a signed upload for a new file version
+      description: |
+        Validates type and size, reserves `byteSize` against the STORAGE_BYTES quota (403 PLAN_LIMIT_REACHED) and
+        returns single-use upload instructions valid for 15 minutes. The client sends the file directly to storage
+        with exactly the returned method, URL and headers; storage enforces the declared content type, length and
+        SHA-256 checksum. The file lands in a private quarantine location. Then call .../complete.
+        Over 50 MB returns 413 PAYLOAD_TOO_LARGE.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DocumentUploadRequest' }
+      responses:
+        '201':
+          description: Upload created with instructions
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentUploadCreatedEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/documents/{documentId}/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/DocumentId'
+      - $ref: '#/components/parameters/UploadId'
+    get:
+      tags: [Document uploads]
+      operationId: getDocumentUpload
+      summary: Get upload status
+      description: Poll every few seconds while PENDING, UPLOADED or SCANNING (or refresh the document).
+      responses:
+        '200':
+          description: Upload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentUploadEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Document uploads]
+      operationId: cancelDocumentUpload
+      summary: Cancel a pending upload
+      description: Only while PENDING; releases the storage reservation and removes any partial file. Idempotent for CANCELLED. Other states return 409 UPLOAD_NOT_CANCELLABLE.
+      responses:
+        '204':
+          description: Cancelled
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/documents/{documentId}/uploads/{uploadId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/DocumentId'
+      - $ref: '#/components/parameters/UploadId'
+    post:
+      tags: [Document uploads]
+      operationId: completeDocumentUpload
+      summary: Confirm the file was sent and start verification
+      description: |
+        The API checks that the object exists with the declared size and checksum, then queues byte-level type
+        verification and malware scanning (status SCANNING). When clean, a new document version is registered,
+        the storage reservation is committed and status becomes CLEAN; otherwise REJECTED with a reason, the file is
+        destroyed and the reservation released.
+        Idempotent: if already UPLOADED, SCANNING, CLEAN or REJECTED, returns the current state.
+        Object missing: 409 UPLOAD_NOT_RECEIVED (retry the transfer, then complete again). After expiry or cancel: 409 UPLOAD_EXPIRED.
+      responses:
+        '202':
+          description: Verification started (or current state if already completed)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentUploadEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/documents/{documentId}/versions:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Documents]
+      operationId: listDocumentVersions
+      summary: List clean versions of a document
+      description: Newest revision first. Only clean (scanned and verified) versions exist.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of versions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DocumentVersionPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/documents/{documentId}/versions/{versionId}/download-url:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/DocumentId'
+      - $ref: '#/components/parameters/VersionId'
+    post:
+      tags: [Documents]
+      operationId: createDocumentDownloadUrl
+      summary: Get a short-lived signed link to view or download a version
+      description: |
+        Rechecks membership and that the document is not deleted, then returns a signed GET link valid for 5 minutes.
+        `INLINE` is for in-app preview, `ATTACHMENT` for saving or sharing. The file name is derived from the title.
+        Each link issued is recorded in the audit log. POST because it has an audit side effect and must not be cached or prefetched.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DownloadUrlRequest' }
+      responses:
+        '200':
+          description: Signed link
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadUrlEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     cognito:
@@ -889,6 +1198,21 @@ components:
       schema: { type: string, format: uuid }
     WarrantyId:
       name: warrantyId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UploadId:
+      name: uploadId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    VersionId:
+      name: versionId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -985,7 +1309,14 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED)
+      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED, UPLOAD_EXPIRED, UPLOAD_NOT_RECEIVED, UPLOAD_NOT_CANCELLABLE)
+      headers:
+        X-Trace-Id: { $ref: '#/components/headers/TraceId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PayloadTooLarge:
+      description: Request body or declared file size over the limit (PAYLOAD_TOO_LARGE)
       headers:
         X-Trace-Id: { $ref: '#/components/headers/TraceId' }
       content:
@@ -1057,6 +1388,9 @@ components:
         - IDEMPOTENCY_REQUEST_IN_PROGRESS
         - PROPERTY_ARCHIVED
         - ITEM_RETIRED
+        - UPLOAD_EXPIRED
+        - UPLOAD_NOT_RECEIVED
+        - UPLOAD_NOT_CANCELLABLE
         - PAYLOAD_TOO_LARGE
         - RATE_LIMITED
         - INTERNAL_ERROR
@@ -1594,3 +1928,201 @@ components:
                   type: array
                   items: { $ref: '#/components/schemas/Warranty' }
                 page: { $ref: '#/components/schemas/PageMeta' }
+
+    # ---------- Slice 3: documents ----------
+    DocumentCategory:
+      type: string
+      enum: [INSPECTION, WARRANTY, RECEIPT, INSURANCE, CLOSING, PERMIT, REPAIR, MANUAL, OTHER]
+    DocumentContentType:
+      type: string
+      description: Verified against the actual file bytes after upload. HEIC photos are converted to JPEG by the app before upload.
+      enum: [application/pdf, image/jpeg, image/png]
+    DocumentStatus:
+      type: string
+      description: |
+        AWAITING_UPLOAD: no upload yet. PROCESSING: no clean version yet, an upload is in progress.
+        AVAILABLE: at least one clean version (a newer upload may still be processing; see latestUpload).
+        FAILED: no clean version and the latest upload was rejected or expired.
+      enum: [AWAITING_UPLOAD, PROCESSING, AVAILABLE, FAILED]
+    Document:
+      type: object
+      required: [id, propertyId, title, category, status, versionCount, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        propertyId: { type: string, format: uuid }
+        title: { type: string, maxLength: 120, description: Encrypted at rest. }
+        category: { $ref: '#/components/schemas/DocumentCategory' }
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+        status: { $ref: '#/components/schemas/DocumentStatus' }
+        currentVersion:
+          oneOf:
+            - $ref: '#/components/schemas/DocumentVersion'
+            - type: 'null'
+        versionCount: { type: integer, minimum: 0 }
+        latestUpload:
+          oneOf:
+            - $ref: '#/components/schemas/DocumentUpload'
+            - type: 'null'
+        createdBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    DocumentCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [title, category]
+      description: applianceId and homeSystemId are optional and mutually exclusive; each must belong to this property.
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        category: { $ref: '#/components/schemas/DocumentCategory' }
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+    DocumentUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        category: { $ref: '#/components/schemas/DocumentCategory' }
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+    DocumentVersion:
+      type: object
+      required: [id, revision, contentType, byteSize, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
+        contentType: { $ref: '#/components/schemas/DocumentContentType' }
+        byteSize: { type: integer, format: int64, minimum: 1 }
+        pageCount: { type: [integer, 'null'], minimum: 1, description: PDFs only. }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        createdAt: { type: string, format: date-time }
+    DocumentUploadStatus:
+      type: string
+      description: PENDING → UPLOADED → SCANNING → CLEAN | REJECTED. PENDING can also end as EXPIRED or CANCELLED.
+      enum: [PENDING, UPLOADED, SCANNING, CLEAN, REJECTED, EXPIRED, CANCELLED]
+    UploadRejectionReason:
+      type: string
+      enum: [MALWARE_DETECTED, TYPE_MISMATCH, SIZE_MISMATCH, CHECKSUM_MISMATCH, UNREADABLE_FILE, SCAN_FAILED]
+    DocumentUpload:
+      type: object
+      required: [id, documentId, status, contentType, byteSize, expiresAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        documentId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/DocumentUploadStatus' }
+        contentType: { $ref: '#/components/schemas/DocumentContentType' }
+        byteSize: { type: integer, format: int64, minimum: 1, maximum: 52428800 }
+        expiresAt: { type: string, format: date-time, description: Deadline for sending the file while PENDING. }
+        rejectionReason:
+          oneOf:
+            - $ref: '#/components/schemas/UploadRejectionReason'
+            - type: 'null'
+        versionId: { type: [string, 'null'], format: uuid, description: Set when CLEAN. }
+        createdAt: { type: string, format: date-time }
+    DocumentUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [contentType, byteSize, sha256]
+      properties:
+        contentType: { $ref: '#/components/schemas/DocumentContentType' }
+        byteSize:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Exact file size in bytes; maximum 52428800 (50 MB), larger returns 413.
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Lowercase hex SHA-256 of the file, computed by the app; storage rejects a mismatching file.
+    UploadInstructions:
+      type: object
+      required: [method, url, headers, expiresAt]
+      description: Send the raw file bytes as the request body with exactly these headers. Do not add an Authorization header.
+      properties:
+        method: { const: PUT }
+        url: { type: string, format: uri }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+          examples:
+            - Content-Type: application/pdf
+              Content-Length: '1048576'
+              x-amz-checksum-sha256: 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+        expiresAt: { type: string, format: date-time }
+    DocumentUploadCreated:
+      type: object
+      required: [upload, instructions]
+      properties:
+        upload: { $ref: '#/components/schemas/DocumentUpload' }
+        instructions: { $ref: '#/components/schemas/UploadInstructions' }
+    DownloadDisposition:
+      type: string
+      enum: [INLINE, ATTACHMENT]
+    DownloadUrlRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        disposition:
+          allOf:
+            - $ref: '#/components/schemas/DownloadDisposition'
+          default: INLINE
+    DownloadUrl:
+      type: object
+      required: [url, expiresAt, contentType, fileName]
+      properties:
+        url: { type: string, format: uri, description: 'Signed link; do not store, log or share.' }
+        expiresAt: { type: string, format: date-time }
+        contentType: { $ref: '#/components/schemas/DocumentContentType' }
+        fileName: { type: string, description: Derived from the title plus extension. }
+    DocumentEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Document' }
+    DocumentPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Document' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    DocumentVersionPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/DocumentVersion' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    DocumentUploadEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/DocumentUpload' }
+    DocumentUploadCreatedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/DocumentUploadCreated' }
+    DownloadUrlEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/DownloadUrl' }

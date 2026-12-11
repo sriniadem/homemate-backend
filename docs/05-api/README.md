@@ -1,12 +1,13 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–2 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–3 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
 | 1 | FR-01 User management, FR-02 Property management | Approved 2026-12-11 |
 | 2 | FR-04 Appliances and home systems, FR-05 Warranties | Approved 2026-12-11 — section 12 |
-| 3+ | FR-03, FR-06 … FR-12 | Pending |
+| 3 | FR-06 Document vault | Approved 2026-12-11 — section 13 |
+| 4+ | FR-03, FR-07 … FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -165,3 +166,69 @@ Appliance "service history" is served by the maintenance module (FR-08) filtered
 3. **"Expiring soon" window** is 30 days; FR-11 warranty reminders use the same window.
 4. **No delete** for appliances and home systems (retire/archive only); warranties can be deleted.
 5. **Category lists** as defined in `ApplianceCategory` and `HomeSystemCategory`.
+## 13. Slice 3 — FR-06 document vault (approved 2026-12-11)
+
+### Upload flow
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant API
+    participant S3 as S3 (private quarantine)
+    participant Worker
+    App->>API: POST /documents {title, category, item link}
+    API-->>App: 201 document (AWAITING_UPLOAD)
+    App->>API: POST /documents/{id}/uploads {contentType, byteSize, sha256}
+    Note over API: check membership, type, 50 MB, reserve STORAGE_BYTES
+    API-->>App: 201 upload (PENDING) + signed PUT instructions (15 min)
+    App->>S3: PUT file with returned headers (type, length, SHA-256 enforced)
+    App->>API: POST /uploads/{uploadId}/complete
+    Note over API: object exists, size and checksum match → UPLOADED → queue scan
+    API-->>App: 202 upload (SCANNING)
+    Worker->>S3: verify real file type, malware scan
+    alt clean
+        Worker->>API: register version n, commit reservation, move file out of quarantine
+    else rejected
+        Worker->>API: REJECTED + reason, destroy file, release reservation
+    end
+    App->>API: GET /uploads/{uploadId} (poll) or GET /documents/{id}
+```
+
+A new version of an existing document uses the same upload steps against that document. Uploads not sent within 15 minutes become `EXPIRED` and release their reservation; documents that never get a clean version are removed after 24 hours.
+
+### Endpoints
+
+| Method | Path (under `/properties/{propertyId}`) | Purpose | Notes |
+|---|---|---|---|
+| GET / POST | `/documents` | List / create metadata | Filters `category`, `applianceId`, `homeSystemId`, `status`, `q` (title); create needs `Idempotency-Key` |
+| GET / PATCH / DELETE | `/documents/{documentId}` | Read / edit / delete | Delete returns `202` and purges everything derived from the document |
+| POST | `/documents/{documentId}/uploads` | Request signed upload | `Idempotency-Key`; quota reserved; `413` over 50 MB |
+| GET / DELETE | `/documents/{documentId}/uploads/{uploadId}` | Status / cancel | Cancel only while `PENDING` |
+| POST | `/documents/{documentId}/uploads/{uploadId}/complete` | Start verification | `202`; idempotent |
+| GET | `/documents/{documentId}/versions` | Clean versions | Newest first |
+| POST | `/documents/{documentId}/versions/{versionId}/download-url` | 5-minute signed link | `INLINE` preview or `ATTACHMENT`; audited; `Cache-Control: no-store` |
+
+"Analyze" on the document detail screen belongs to FR-07 (slice 4).
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| File types | PDF, JPEG, PNG; declared type is checked against the real bytes after upload (`TYPE_MISMATCH`). The app converts HEIC photos to JPEG |
+| Size | 1 byte – 50 MB per file |
+| Integrity | App sends SHA-256; storage rejects a different file; the worker re-verifies |
+| Storage quota | Reserve declared size at upload request; commit on `CLEAN`; release on reject, expiry or cancel; decrement on document deletion |
+| Storage location | Object keys use property, document and upload UUIDs only; files never touch a public bucket; quarantine and clean areas are separate |
+| Download | Only clean versions of non-deleted documents, after a fresh membership check; links last 5 minutes |
+| Title | 1–120 characters, encrypted; search by title happens after decryption within the property |
+| Item link | Optional appliance or home system of the same property, at most one |
+| Archived property | Downloads allowed; create, upload, edit and delete return `409 PROPERTY_ARCHIVED` |
+
+### Decisions (approved 2026-12-11)
+
+1. **Schema change V21** (applied): uploads get `document_id` (same-property foreign key), `expected_sha256` and `rejection_reason`, plus a `CANCELLED` status.
+2. **Two-step create** (metadata first, then upload) instead of one call. It gives every upload a target document, lets the vault show "processing/failed" rows, and makes "new version" the same flow.
+3. **Deletion semantics.** Draft: immediate hide, then asynchronous purge of all file versions, chunks, embeddings, analyses and findings; warranties and expenses are unlinked; tasks created from findings are kept but lose the link. Hard delete of the rows after purge.
+4. **No per-version delete or "restore older version"** in the MVP; deleting removes the whole document.
+5. **Previews through short-lived signed links** (5 minutes) rather than streaming files through the API.
+6. **Malware scanner choice** remains open (architecture section 8); the contract does not depend on it.

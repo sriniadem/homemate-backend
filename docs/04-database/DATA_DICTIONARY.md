@@ -154,15 +154,23 @@ CREATE INDEX ix_appliances_property_active ON homemate.appliances USING btree (p
     content_type text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     status text NOT NULL DEFAULT 'PENDING'::text,
+    document_id uuid NOT NULL,
+    expected_sha256 character(64) NOT NULL,
+    rejection_reason text,
     PRIMARY KEY (id),
     UNIQUE (object_key),
     UNIQUE (property_id, id),
+    FOREIGN KEY (property_id, document_id) REFERENCES documents(property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (requested_by) REFERENCES users(id),
     CHECK (((expected_bytes >= 1) AND (expected_bytes <= 52428800))),
-    CHECK ((status = ANY (ARRAY['PENDING'::text, 'UPLOADED'::text, 'SCANNING'::text, 'CLEAN'::text, 'REJECTED'::text, 'EXPIRED'::text]))),
+    CHECK ((expected_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CHECK (((status = 'REJECTED'::text) = (rejection_reason IS NOT NULL))),
+    CHECK ((rejection_reason = ANY (ARRAY['MALWARE_DETECTED'::text, 'TYPE_MISMATCH'::text, 'SIZE_MISMATCH'::text, 'CHECKSUM_MISMATCH'::text, 'UNREADABLE_FILE'::text, 'SCAN_FAILED'::text]))),
+    CHECK ((status = ANY (ARRAY['PENDING'::text, 'UPLOADED'::text, 'SCANNING'::text, 'CLEAN'::text, 'REJECTED'::text, 'EXPIRED'::text, 'CANCELLED'::text]))),
     CHECK ((version >= 0))
 -- indexes
+CREATE INDEX ix_document_uploads_document ON homemate.document_uploads USING btree (property_id, document_id, created_at DESC);
 CREATE INDEX ix_document_uploads_status_expiry ON homemate.document_uploads USING btree (status, expires_at);
 ```
 
