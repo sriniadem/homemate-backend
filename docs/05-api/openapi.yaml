@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.5.0
+  version: 1.6.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
@@ -11,6 +11,7 @@ info:
     Slice 4 (approved 2026-12-11): FR-07 AI inspection analysis.
     Slice 5 (approved 2026-12-11): FR-08 maintenance.
     Slice 6 (approved 2026-12-11): FR-09 AI assistant.
+    Slice 7 (approved 2026-12-11): FR-10 expenses.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -41,6 +42,8 @@ tags:
     description: FR-08 — suggested and manual tasks, recurrence, completion, history and calendar
   - name: AI assistant
     description: FR-09 — property-aware questions with cited, streamed answers and confirmed actions
+  - name: Expenses
+    description: FR-10 — manual expenses, receipts and monthly/yearly totals (no payment processing)
 
 paths:
   /users/me:
@@ -2108,6 +2111,181 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 7: FR-10 expenses =======================
+  /properties/{propertyId}/expenses:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Expenses]
+      operationId: listExpenses
+      summary: List expenses
+      description: |
+        Ordered by expenseDate descending, then createdAt descending, then id. from/to are inclusive
+        property-local dates. Vendor and description are encrypted and not searchable.
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/ExpenseCategory' }
+        - name: applianceId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: homeSystemId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: taskId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: documentId
+          in: query
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of expenses
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpensePageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Expenses]
+      operationId: createExpense
+      summary: Record an expense
+      description: |
+        Linked appliance, home system, task and receipt document must belong to this property
+        (400 VALIDATION_FAILED with REFERENCE_NOT_FOUND); retired or archived items may be linked because
+        expenses are historical records. Archived property returns 409 PROPERTY_ARCHIVED.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpenseCreateRequest' }
+      responses:
+        '201':
+          description: Expense recorded
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpenseEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/expenses/summary:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Expenses]
+      operationId: getExpenseSummary
+      summary: Monthly or yearly totals
+      description: |
+        With year only: the calendar year, including a per-month breakdown. With year and month: that month.
+        Totals use exact decimal arithmetic and are always separated by currency.
+      parameters:
+        - name: year
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1900, maximum: 2100 }
+        - name: month
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 12 }
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpenseSummaryEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/expenses/{expenseId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ExpenseId'
+    get:
+      tags: [Expenses]
+      operationId: getExpense
+      summary: Get an expense
+      responses:
+        '200':
+          description: Expense
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpenseEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Expenses]
+      operationId: updateExpense
+      summary: Update an expense
+      description: Merge-patch; same validation as create. Archived property returns 409 PROPERTY_ARCHIVED.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpenseUpdateRequest' }
+      responses:
+        '200':
+          description: Updated expense
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExpenseEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Expenses]
+      operationId: deleteExpense
+      summary: Delete an expense
+      description: Permanent. A linked receipt document is kept in the vault. Archived property returns 409 PROPERTY_ARCHIVED.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Deleted
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     cognito:
@@ -2181,6 +2359,11 @@ components:
       schema: { type: string, format: uuid }
     ActionId:
       name: actionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ExpenseId:
+      name: expenseId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -3844,3 +4027,160 @@ components:
                   type: array
                   maxItems: 6
                   items: { $ref: '#/components/schemas/AiSuggestedPrompt' }
+
+    # ---------- Expenses (FR-10) ----------
+    ExpenseCategory:
+      type: string
+      enum: [MAINTENANCE, REPAIR, UTILITY, MORTGAGE, INSURANCE, TAX, IMPROVEMENT, OTHER]
+    PaymentMethod:
+      type: string
+      enum: [CASH, CHECK, CREDIT_CARD, DEBIT_CARD, BANK_TRANSFER, OTHER]
+    PositiveMoney:
+      description: Greater than zero (refunds are not supported in the MVP).
+      allOf:
+        - $ref: '#/components/schemas/Money'
+        - not: { pattern: '^0(\.0{1,2})?$' }
+    ExpenseVendor:
+      type: [string, 'null']
+      minLength: 1
+      maxLength: 120
+      description: Stored encrypted (ADR-018).
+    ExpenseDescription:
+      type: [string, 'null']
+      maxLength: 1000
+      description: Stored encrypted (ADR-018).
+    Expense:
+      type: object
+      required: [id, propertyId, amount, currency, expenseDate, category, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        propertyId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveMoney' }
+        currency: { $ref: '#/components/schemas/CurrencyCode' }
+        expenseDate: { type: string, format: date, description: Property-local date. }
+        category: { $ref: '#/components/schemas/ExpenseCategory' }
+        vendor: { $ref: '#/components/schemas/ExpenseVendor' }
+        description: { $ref: '#/components/schemas/ExpenseDescription' }
+        paymentMethod:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentMethod'
+            - type: 'null'
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+        taskId: { type: [string, 'null'], format: uuid }
+        documentId: { type: [string, 'null'], format: uuid, description: Receipt or invoice in the document vault. }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    ExpenseCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [amount, expenseDate, category]
+      properties:
+        amount: { $ref: '#/components/schemas/PositiveMoney' }
+        currency:
+          allOf:
+            - $ref: '#/components/schemas/CurrencyCode'
+          default: USD
+        expenseDate:
+          type: string
+          format: date
+          description: From 1900-01-01 up to today in the property time zone.
+        category: { $ref: '#/components/schemas/ExpenseCategory' }
+        vendor: { $ref: '#/components/schemas/ExpenseVendor' }
+        description: { $ref: '#/components/schemas/ExpenseDescription' }
+        paymentMethod:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentMethod'
+            - type: 'null'
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid, description: At most one of applianceId and homeSystemId. }
+        taskId: { type: [string, 'null'], format: uuid }
+        documentId: { type: [string, 'null'], format: uuid, description: A non-deleted document of this property. }
+    ExpenseUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        amount: { $ref: '#/components/schemas/PositiveMoney' }
+        currency: { $ref: '#/components/schemas/CurrencyCode' }
+        expenseDate: { type: string, format: date }
+        category: { $ref: '#/components/schemas/ExpenseCategory' }
+        vendor: { $ref: '#/components/schemas/ExpenseVendor' }
+        description: { $ref: '#/components/schemas/ExpenseDescription' }
+        paymentMethod:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentMethod'
+            - type: 'null'
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+        taskId: { type: [string, 'null'], format: uuid }
+        documentId: { type: [string, 'null'], format: uuid }
+    CurrencyTotal:
+      type: object
+      required: [currency, total, count]
+      properties:
+        currency: { $ref: '#/components/schemas/CurrencyCode' }
+        total:
+          description: Exact decimal sum; may exceed the single-expense maximum.
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.[0-9]{2}$'
+          examples: ['1250.40']
+        count: { type: integer, minimum: 0 }
+    ExpenseSummary:
+      type: object
+      required: [year, from, to, totals, byCategory, byMonth]
+      properties:
+        year: { type: integer }
+        month: { type: [integer, 'null'], minimum: 1, maximum: 12 }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        totals:
+          type: array
+          description: One entry per currency used in the period; empty when there are no expenses.
+          items: { $ref: '#/components/schemas/CurrencyTotal' }
+        byCategory:
+          type: array
+          description: Categories with expenses only, ordered by category.
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CurrencyTotal'
+              - type: object
+                required: [category]
+                properties:
+                  category: { $ref: '#/components/schemas/ExpenseCategory' }
+        byMonth:
+          type: array
+          description: Yearly summaries only (empty for a month); months with expenses only.
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CurrencyTotal'
+              - type: object
+                required: [month]
+                properties:
+                  month: { type: integer, minimum: 1, maximum: 12 }
+    ExpenseEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Expense' }
+    ExpensePageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Expense' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    ExpenseSummaryEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/ExpenseSummary' }

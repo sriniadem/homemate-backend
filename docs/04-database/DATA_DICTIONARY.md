@@ -572,17 +572,26 @@ CREATE UNIQUE INDEX ux_ai_actions_task ON homemate.ai_actions USING btree (task_
     payment_method text,
     vendor_encrypted encrypted_value,
     description_encrypted encrypted_value,
+    home_system_id uuid,
     PRIMARY KEY (id),
     UNIQUE (property_id, id),
+    FOREIGN KEY (property_id, home_system_id) REFERENCES home_systems(property_id, id),
     FOREIGN KEY (property_id, appliance_id) REFERENCES appliances(property_id, id),
     FOREIGN KEY (property_id, document_id) REFERENCES documents(property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (property_id, task_id) REFERENCES maintenance_tasks(property_id, id),
     CHECK ((amount > (0)::numeric)),
     CHECK ((category = ANY (ARRAY['MAINTENANCE'::text, 'REPAIR'::text, 'UTILITY'::text, 'MORTGAGE'::text, 'INSURANCE'::text, 'TAX'::text, 'IMPROVEMENT'::text, 'OTHER'::text]))),
+    CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CHECK ((expense_date >= '1900-01-01'::date)),
+    CHECK ((payment_method = ANY (ARRAY['CASH'::text, 'CHECK'::text, 'CREDIT_CARD'::text, 'DEBIT_CARD'::text, 'BANK_TRANSFER'::text, 'OTHER'::text]))),
+    CHECK ((num_nonnulls(appliance_id, home_system_id) <= 1)),
     CHECK ((version >= 0))
 -- indexes
+CREATE INDEX ix_expenses_appliance ON homemate.expenses USING btree (property_id, appliance_id) WHERE (appliance_id IS NOT NULL);
 CREATE INDEX ix_expenses_document ON homemate.expenses USING btree (property_id, document_id) WHERE (document_id IS NOT NULL);
+CREATE INDEX ix_expenses_home_system ON homemate.expenses USING btree (property_id, home_system_id) WHERE (home_system_id IS NOT NULL);
+CREATE INDEX ix_expenses_property_category_date ON homemate.expenses USING btree (property_id, category, expense_date DESC);
 CREATE INDEX ix_expenses_property_date ON homemate.expenses USING btree (property_id, expense_date DESC);
 CREATE INDEX ix_expenses_task ON homemate.expenses USING btree (property_id, task_id) WHERE (task_id IS NOT NULL);
 ```

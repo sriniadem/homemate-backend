@@ -1,6 +1,6 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–6 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–7 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
@@ -10,7 +10,8 @@ Status: **Slices 1–6 approved (2026-12-11).** Machine-readable contract: [open
 | 4 | FR-07 AI inspection analysis | Approved 2026-12-11 — section 14 |
 | 5 | FR-08 Maintenance | Approved 2026-12-11 — section 15 |
 | 6 | FR-09 AI assistant | Approved 2026-12-11 — section 16 |
-| 7+ | FR-03, FR-10 … FR-12 | Pending |
+| 7 | FR-10 Expenses | Approved 2026-12-11 — section 17 |
+| 8+ | FR-03, FR-11, FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -435,3 +436,41 @@ If the connection drops, the answer still finishes; the app reloads it with `GET
 6. **Grounding labels and safety notice** as defined above.
 7. **Permanent delete of conversations** by the user (privacy), alongside archive.
 8. **Only one action type** (`CREATE_MAINTENANCE_TASK`) in the MVP; more types need a new allowlist entry and contract change.
+
+## 17. Slice 7 — FR-10 expenses (approved 2026-12-11)
+
+### Endpoints
+
+| Method | Path (under `/properties/{propertyId}`) | Purpose | Notes |
+|---|---|---|---|
+| GET / POST | `/expenses` | List / record | Filters `from`–`to`, `category`, `applianceId`, `homeSystemId`, `taskId`, `documentId`; newest first; create needs `Idempotency-Key` |
+| GET / PATCH / DELETE | `/expenses/{expenseId}` | Read / edit / delete | `If-Match` on writes; delete is permanent and keeps the receipt document |
+| GET | `/expenses/summary?year=2027[&month=3]` | Yearly (with per-month breakdown) or monthly totals | Totals per currency, per category and per month |
+
+Attaching a receipt: create a `RECEIPT` document and upload the file (slice 3), then set `documentId` on the expense, in either order.
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Amount | Decimal string, greater than 0, at most 2 decimals and 10 integer digits; `BigDecimal` / `NUMERIC(12,2)` end to end; no floating point anywhere. Refunds and negative amounts are not supported in the MVP |
+| Currency | `USD` only in the MVP (schema keeps a 3-letter code); totals are always grouped by currency, never converted or summed across currencies |
+| Date | Property-local date from 1900-01-01 to today in the property time zone (no future-dated expenses) |
+| Category | `MAINTENANCE`, `REPAIR`, `UTILITY`, `MORTGAGE`, `INSURANCE`, `TAX`, `IMPROVEMENT`, `OTHER` (required) |
+| Payment method | Optional: `CASH`, `CHECK`, `CREDIT_CARD`, `DEBIT_CARD`, `BANK_TRANSFER`, `OTHER`; no card or account numbers are collected |
+| Vendor, description | Optional; vendor up to 120 characters, description up to 1,000; both encrypted, so not searchable or sortable |
+| Links | Optional appliance **or** home system, maintenance task and receipt document — all of the same property; retired or archived items may be linked (historical record); the document must not be deleted |
+| Document deletion | Linked expenses keep their amounts but lose the receipt link (section 13, decision 3) |
+| Summary | Calendar month or year in property-local dates; exact sums as strings with 2 decimals; only categories and months that have expenses are listed |
+| Archived property | Reads and summaries allowed; create, edit and delete return `409 PROPERTY_ARCHIVED` |
+| Plan limits | None for expenses in the MVP |
+| Payments | Recording only; HomeMate never moves money |
+
+### Decisions (approved 2026-12-11)
+
+1. **Schema change V25** (applied): `expenses.home_system_id` (same-property foreign key, at most one of appliance or home system), closed payment-method list, 3-letter uppercase currency check, dates from 1900, indexes for item and category filters.
+2. **No future-dated expenses** and **no refunds/negative amounts** in the MVP (PRD: refund accounting deferred).
+3. **No text search** on vendor or description (encrypted); filters by date, category and linked records instead.
+4. **Hard delete** of expenses (PRD: save/edit/delete), keeping the receipt in the vault.
+5. **Retired or archived items can still be linked**, unlike tasks, because expenses record the past.
+6. **Summary shape**: one call per month or year, with category and month breakdowns; yearly tax exports (CSV/PDF) are out of the MVP.

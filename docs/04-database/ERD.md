@@ -72,5 +72,6 @@ erDiagram
     USERS ||--o{ MAINTENANCE_SUGGESTION_DISMISSALS : "dismissed by"
     AI_MESSAGES |o--o| AI_MESSAGES : "answer replies to question"
     MAINTENANCE_TASKS |o--o| AI_ACTIONS : "created by confirmed action"
+    HOME_SYSTEMS ||--o{ EXPENSES : references
 ```
 Cardinalities are simplified: nullable foreign keys are optional; unique foreign keys are at most one. SQL constraints are authoritative.

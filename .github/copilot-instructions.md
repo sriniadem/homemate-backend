@@ -155,7 +155,7 @@ Before implementing a feature:
 - Step 2: UI/UX and brand identity — Approved
 - Step 3: System architecture — Approved
 - Step 4: Database design — Created and validated locally (PostgreSQL 17 + pgvector: migrate, validate, demo seed, constraint checks); load and concurrency testing pending
-- Step 5: REST API contracts — In progress (slices 1–6 approved: users, properties, appliances, home systems, warranties, document vault, AI inspection analysis, maintenance, AI assistant)
+- Step 5: REST API contracts — In progress (slices 1–7 approved: users, properties, appliances, home systems, warranties, document vault, AI inspection analysis, maintenance, AI assistant, expenses)
 - Step 6: Project setup — Pending
 - Step 7: Backend implementation — Pending
 - Step 8: Mobile implementation — Pending
