@@ -65,5 +65,10 @@ erDiagram
     HOME_SYSTEMS ||--o{ DOCUMENTS : "attached manuals/receipts"
     USERS ||--o{ DATA_KEYS : "user-scope key"
     PROPERTIES ||--o{ DATA_KEYS : "property-scope key"
+    PROPERTIES ||--o{ MAINTENANCE_SUGGESTION_DISMISSALS : references
+    MAINTENANCE_TEMPLATES ||--o{ MAINTENANCE_SUGGESTION_DISMISSALS : references
+    APPLIANCES ||--o{ MAINTENANCE_SUGGESTION_DISMISSALS : references
+    HOME_SYSTEMS ||--o{ MAINTENANCE_SUGGESTION_DISMISSALS : references
+    USERS ||--o{ MAINTENANCE_SUGGESTION_DISMISSALS : "dismissed by"
 ```
 Cardinalities are simplified: nullable foreign keys are optional; unique foreign keys are at most one. SQL constraints are authoritative.

@@ -343,11 +343,17 @@ CREATE INDEX ix_inspection_findings_analysis ON homemate.inspection_findings USI
     guidance text NOT NULL,
     source_url text,
     active boolean NOT NULL DEFAULT true,
+    applies_to text NOT NULL DEFAULT 'PROPERTY'::text,
+    item_category text,
+    priority text NOT NULL DEFAULT 'MEDIUM'::text,
     PRIMARY KEY (id),
     UNIQUE (code),
+    CHECK ((applies_to = ANY (ARRAY['PROPERTY'::text, 'APPLIANCE'::text, 'HOME_SYSTEM'::text]))),
     CHECK (((interval_count IS NULL) = (interval_unit IS NULL))),
     CHECK ((interval_count > 0)),
     CHECK ((interval_unit = ANY (ARRAY['DAY'::text, 'WEEK'::text, 'MONTH'::text, 'YEAR'::text]))),
+    CHECK (((applies_to = 'PROPERTY'::text) = (item_category IS NULL))),
+    CHECK ((priority = ANY (ARRAY['LOW'::text, 'MEDIUM'::text, 'HIGH'::text, 'CRITICAL'::text]))),
     CHECK ((version >= 0))
 ```
 
@@ -372,6 +378,9 @@ CREATE INDEX ix_inspection_findings_analysis ON homemate.inspection_findings USI
     completed_at timestamp with time zone,
     estimated_cost numeric(12,2),
     description_encrypted encrypted_value,
+    recurrence_anchor_date date,
+    completed_on date,
+    cancelled_at timestamp with time zone,
     PRIMARY KEY (id),
     UNIQUE (previous_task_id),
     UNIQUE (property_id, id),
@@ -381,19 +390,27 @@ CREATE INDEX ix_inspection_findings_analysis ON homemate.inspection_findings USI
     FOREIGN KEY (property_id, home_system_id) REFERENCES home_systems(property_id, id),
     FOREIGN KEY (property_id, previous_task_id) REFERENCES maintenance_tasks(property_id, id),
     FOREIGN KEY (template_id) REFERENCES maintenance_templates(id),
+    CHECK (((interval_count IS NULL) = (recurrence_anchor_date IS NULL))),
+    CHECK (((recurrence_anchor_date IS NULL) OR (recurrence_anchor_date <= due_date))),
+    CHECK (((status = 'CANCELLED'::text) = (cancelled_at IS NOT NULL))),
     CHECK (((interval_count IS NULL) = (interval_unit IS NULL))),
     CHECK (((status = 'COMPLETED'::text) = (completed_at IS NOT NULL))),
+    CHECK (((status = 'COMPLETED'::text) = (completed_on IS NOT NULL))),
     CHECK ((estimated_cost >= (0)::numeric)),
     CHECK ((interval_count > 0)),
     CHECK ((interval_unit = ANY (ARRAY['DAY'::text, 'WEEK'::text, 'MONTH'::text, 'YEAR'::text]))),
     CHECK ((priority = ANY (ARRAY['LOW'::text, 'MEDIUM'::text, 'HIGH'::text, 'CRITICAL'::text]))),
+    CHECK ((num_nonnulls(appliance_id, home_system_id) <= 1)),
     CHECK ((status = ANY (ARRAY['OPEN'::text, 'COMPLETED'::text, 'CANCELLED'::text]))),
+    CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_maintenance_tasks_appliance ON homemate.maintenance_tasks USING btree (property_id, appliance_id) WHERE (appliance_id IS NOT NULL);
+CREATE INDEX ix_maintenance_tasks_completed ON homemate.maintenance_tasks USING btree (property_id, completed_on DESC) WHERE (status = 'COMPLETED'::text);
 CREATE INDEX ix_maintenance_tasks_finding ON homemate.maintenance_tasks USING btree (property_id, finding_id) WHERE (finding_id IS NOT NULL);
 CREATE INDEX ix_maintenance_tasks_open_due ON homemate.maintenance_tasks USING btree (due_date) WHERE (status = 'OPEN'::text);
 CREATE INDEX ix_maintenance_tasks_property_status_due ON homemate.maintenance_tasks USING btree (property_id, status, due_date);
+CREATE INDEX ix_maintenance_tasks_template ON homemate.maintenance_tasks USING btree (property_id, template_id) WHERE ((template_id IS NOT NULL) AND (status <> 'CANCELLED'::text));
 CREATE UNIQUE INDEX ux_maintenance_tasks_finding_seed ON homemate.maintenance_tasks USING btree (finding_id) WHERE ((finding_id IS NOT NULL) AND (previous_task_id IS NULL));
 ```
 
@@ -414,6 +431,7 @@ CREATE UNIQUE INDEX ux_maintenance_tasks_finding_seed ON homemate.maintenance_ta
     FOREIGN KEY (actor_id) REFERENCES users(id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (property_id, task_id) REFERENCES maintenance_tasks(property_id, id),
+    CHECK ((event_type = ANY (ARRAY['CREATED'::text, 'UPDATED'::text, 'COMPLETED'::text, 'CANCELLED'::text]))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_maintenance_history_task ON homemate.maintenance_history USING btree (property_id, task_id, occurred_at DESC);
@@ -884,4 +902,27 @@ CREATE UNIQUE INDEX ux_data_keys_property_active ON homemate.data_keys USING btr
 CREATE UNIQUE INDEX ux_data_keys_property_version ON homemate.data_keys USING btree (property_id, key_version) WHERE (scope_type = 'PROPERTY'::text);
 CREATE UNIQUE INDEX ux_data_keys_user_active ON homemate.data_keys USING btree (user_id) WHERE ((status = 'ACTIVE'::text) AND (scope_type = 'USER'::text));
 CREATE UNIQUE INDEX ux_data_keys_user_version ON homemate.data_keys USING btree (user_id, key_version) WHERE (scope_type = 'USER'::text);
+```
+
+## maintenance_suggestion_dismissals
+```sql
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    version bigint NOT NULL DEFAULT 0,
+    property_id uuid NOT NULL,
+    template_id uuid NOT NULL,
+    appliance_id uuid,
+    home_system_id uuid,
+    dismissed_by uuid NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE (property_id, id),
+    UNIQUE NULLS NOT DISTINCT (property_id, template_id, appliance_id, home_system_id),
+    FOREIGN KEY (property_id, home_system_id) REFERENCES home_systems(property_id, id),
+    FOREIGN KEY (dismissed_by) REFERENCES users(id),
+    FOREIGN KEY (property_id, appliance_id) REFERENCES appliances(property_id, id),
+    FOREIGN KEY (property_id) REFERENCES properties(id),
+    FOREIGN KEY (template_id) REFERENCES maintenance_templates(id),
+    CHECK ((num_nonnulls(appliance_id, home_system_id) <= 1)),
+    CHECK ((version >= 0))
 ```

@@ -1,6 +1,6 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–4 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–5 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
@@ -8,7 +8,8 @@ Status: **Slices 1–4 approved (2026-12-11).** Machine-readable contract: [open
 | 2 | FR-04 Appliances and home systems, FR-05 Warranties | Approved 2026-12-11 — section 12 |
 | 3 | FR-06 Document vault | Approved 2026-12-11 — section 13 |
 | 4 | FR-07 AI inspection analysis | Approved 2026-12-11 — section 14 |
-| 5+ | FR-03, FR-08 … FR-12 | Pending |
+| 5 | FR-08 Maintenance | Approved 2026-12-11 — section 15 |
+| 6+ | FR-03, FR-09 … FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -299,3 +300,70 @@ sequenceDiagram
 5. **Suggested due dates** 7 / 30 / 90 / 180 days by severity.
 6. **Accept/reject can be changed later**, except rejecting a finding that already created a task.
 7. **Task creation lives in this slice** as a batch call; editing and completing tasks belong to FR-08 (slice 5), which reuses `MaintenancePriority` and `TaskInterval`.
+
+## 15. Slice 5 — FR-08 maintenance (approved 2026-12-11)
+
+### Recurrence
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant API
+    App->>API: POST /maintenance/tasks/{id}/complete {completedOn, notes} + If-Match
+    Note over API: one transaction: task → COMPLETED (completedOn, completedAt), history COMPLETED
+    alt recurring and linked item still active
+        Note over API: next due = first (anchor + k × interval) after both dueDate and completedOn
+        API->>API: insert next OPEN task (previousTaskId = id, same anchor), history CREATED
+    end
+    API-->>App: 200 {task, nextTask}
+    App->>API: same request again (retry)
+    API-->>App: 200 same result, nothing created
+```
+
+Example: anchor 2027-01-31, every 1 month → due 2027-01-31, 2027-02-28, 2027-03-31, 2027-04-30 … (computed from the anchor, so a short month never shifts later dates). Completing the January task late, on 2027-03-05, skips to 2027-03-31.
+
+### Endpoints
+
+| Method | Path (under `/properties/{propertyId}/maintenance`) | Purpose | Notes |
+|---|---|---|---|
+| GET / POST | `/tasks` | Lists and calendar / create | Filters `status` (default `OPEN`), `overdue`, `dueFrom`–`dueTo` (≤ 366 days), `priority`, `applianceId`, `homeSystemId`, `findingId`, `q` (title); create needs `Idempotency-Key` |
+| GET / PATCH | `/tasks/{taskId}` | Read / edit | Only `OPEN` tasks can be edited (`409 TASK_NOT_OPEN`) |
+| POST | `/tasks/{taskId}/complete` | Complete, schedule next | `If-Match`; atomic; idempotent |
+| POST | `/tasks/{taskId}/cancel` | Cancel, end recurrence | `If-Match`; idempotent |
+| GET | `/tasks/{taskId}/history` | Events of the whole recurrence chain | Newest first |
+| GET | `/suggestions` | Suggestions from the template catalog | Accept = `POST /tasks` with `templateId` |
+| POST / DELETE | `/suggestions/dismissals` | Dismiss one / show all again | `204` |
+
+Tasks from inspection findings are created through `/inspection-analyses/{analysisId}/tasks` (slice 4).
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Dates | `dueDate` and `completedOn` are property-local dates; "today" and "overdue" use the property time zone |
+| Title, description | Title 1–200 characters (plaintext, searchable); description up to 4,000 characters and history notes up to 2,000, both encrypted |
+| Priority | `LOW`, `MEDIUM` (default), `HIGH`, `CRITICAL` |
+| Interval | `count` + `DAY`/`WEEK`/`MONTH`/`YEAR`, at most 365 days, 260 weeks, 120 months or 10 years |
+| New due dates | Not before today on create; editing may keep an existing past due date |
+| Recurrence anchor | Set to the due date on create; reset when `dueDate` or `interval` is edited; copied unchanged to each next occurrence |
+| Completion | `completedOn` defaults to today, never in the future, may be back-dated; next occurrence copies title, description, priority, interval, item, template, finding and estimated cost |
+| Duplicate completion | Repeat returns the original result; the database allows one next occurrence per task |
+| Cancel | Ends the series; there is no "skip one occurrence" — move the due date instead |
+| Item link | At most one appliance or home system of the same property, not retired or archived when set (`409 ITEM_RETIRED`). Retiring an item keeps its open tasks, but completing them creates no next occurrence |
+| Delete | Tasks are never deleted (they anchor history and expenses); cancel instead |
+| History | `CREATED`, `UPDATED`, `COMPLETED`, `CANCELLED`, with actor and time; the property-wide completion list is `GET /tasks?status=COMPLETED` |
+| Suggestions | Active templates for the property (once) or for each active appliance or home system of the template's category; hidden when a non-cancelled task exists for the same template and item, or after dismissal; suggested due date = today + 14 days |
+| Archived property | Reads allowed; all writes return `409 PROPERTY_ARCHIVED` |
+| Plan limits | None for tasks in the MVP |
+| Reminders | Due and overdue reminders are scheduled by the notifications module (FR-11, later slice) from `dueDate` |
+
+### Decisions (approved 2026-12-11)
+
+1. **Schema change V23** (applied): tasks get `recurrence_anchor_date`, `completed_on`, `cancelled_at`, a one-item check and a title-length check; closed history event types; templates get `applies_to`, `item_category`, `priority`; new table `maintenance_suggestion_dismissals` (37 tables).
+2. **Anchor-based recurrence** that skips missed occurrences instead of creating a backlog of overdue copies.
+3. **Back-dated completion** (`completedOn`) separate from when it was recorded.
+4. **No delete, no skip, no reopen** in the MVP: cancel ends the series; edit the due date to postpone.
+5. **No next occurrence for retired or archived items.**
+6. **Calendar shows existing tasks only**; future occurrences beyond the next are not projected.
+7. **Suggestion rules** as above, matched by item category only. Climate, property age and manufacturer rules (architecture section 10) come later, when the catalog supports them.
+8. **Open item — template catalog content.** The curated templates (titles, intervals, guidance, sources) still need to be written and reviewed; they will be added as a separate reference-data migration. Until then, suggestions are empty.
