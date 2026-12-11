@@ -1,13 +1,14 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–3 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–4 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
 | 1 | FR-01 User management, FR-02 Property management | Approved 2026-12-11 |
 | 2 | FR-04 Appliances and home systems, FR-05 Warranties | Approved 2026-12-11 — section 12 |
 | 3 | FR-06 Document vault | Approved 2026-12-11 — section 13 |
-| 4+ | FR-03, FR-07 … FR-12 | Pending |
+| 4 | FR-07 AI inspection analysis | Approved 2026-12-11 — section 14 |
+| 5+ | FR-03, FR-08 … FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -232,3 +233,69 @@ A new version of an existing document uses the same upload steps against that do
 4. **No per-version delete or "restore older version"** in the MVP; deleting removes the whole document.
 5. **Previews through short-lived signed links** (5 minutes) rather than streaming files through the API.
 6. **Malware scanner choice** remains open (architecture section 8); the contract does not depend on it.
+## 14. Slice 4 — FR-07 AI inspection analysis (approved 2026-12-11)
+
+### Flow
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant API
+    participant Worker
+    participant AI as Textract + OpenAI
+    App->>API: POST /inspection-analyses {documentId}
+    Note over API: INSPECTION document, clean version, AI consent, no live analysis, reserve 1 monthly unit
+    API-->>App: 202 analysis (QUEUED)
+    Worker->>AI: extract text (≤150 pages), then structured findings (no personal identifiers sent)
+    Note over Worker: PROCESSING → VALIDATING: schema check, every page/excerpt verified against the extracted text
+    alt valid
+        Worker->>API: store findings (encrypted), COMPLETED, charge the unit, push notification
+    else failed or cancelled
+        Worker->>API: FAILED + errorCode or CANCELLED, release the unit
+    end
+    App->>API: GET /inspection-analyses/{id} (poll) → GET /findings
+    App->>API: POST /findings/{id}/review {ACCEPT + edits | REJECT}
+    App->>API: POST /inspection-analyses/{id}/tasks {items}
+```
+
+### Endpoints
+
+| Method | Path (under `/properties/{propertyId}`) | Purpose | Notes |
+|---|---|---|---|
+| GET / POST | `/inspection-analyses` | List / start | Filters `documentId`, `status`; start needs `Idempotency-Key`, returns `202` |
+| GET | `/inspection-analyses/{analysisId}` | Status, attempt, failure, finding counts | Poll every 5–10 s while running |
+| POST | `/inspection-analyses/{analysisId}/retry` | Retry a retryable failure | `If-Match`; at most 3 attempts |
+| POST | `/inspection-analyses/{analysisId}/cancel` | Cancel while running | `If-Match`; idempotent |
+| GET | `/inspection-analyses/{analysisId}/findings` | Review list | Filters `severity`, `reviewStatus`, `category`; most severe first |
+| GET | `/inspection-analyses/{analysisId}/findings/{findingId}` | Finding detail | Original AI text, citation, confirmed edits |
+| POST | `/inspection-analyses/{analysisId}/findings/{findingId}/review` | Accept (with edits) or reject | `If-Match` |
+| POST | `/inspection-analyses/{analysisId}/tasks` | Create maintenance tasks from accepted findings | `Idempotency-Key`; all-or-nothing; `201` |
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Eligible input | A non-deleted `INSPECTION` document of the property with a clean version; default is the current version |
+| Consent | `AI_DOCUMENT_PROCESSING` required (`403 AI_CONSENT_REQUIRED`); withdrawing it cancels queued and running analyses |
+| Quota | `INSPECTION_ANALYSES_MONTHLY`: one unit reserved at start, charged on `COMPLETED`, released on failure or cancel; month boundaries follow the user's time zone. Free plan has 0 (`403 PLAN_LIMIT_REACHED`) |
+| One live analysis | One queued, running or completed analysis per document version (`409 ANALYSIS_EXISTS`); a new version can be analysed again |
+| Limits | Up to 150 pages (`TOO_MANY_PAGES`); 3 attempts; retry only for `AI_PROVIDER_UNAVAILABLE`, `TIMEOUT`, `INTERNAL` |
+| Provenance | Every stored finding has a source page and a verbatim excerpt found in the extracted text; findings that fail this check are dropped and counted in `findingsDiscarded` |
+| Prompt injection | Report text is treated as data only; the AI output must match a fixed JSON schema; nothing in it triggers actions |
+| Human review | Findings start `PENDING`; nothing becomes a task without the owner's accept and explicit "create tasks" call |
+| Edits | AI originals are never overwritten; edits are stored encrypted as the confirmed version and become the effective values |
+| Safety hazard | Effective category `GAS`, `ELECTRICAL`, `FIRE_SAFETY`, `STRUCTURAL` or severity `CRITICAL` → `safetyHazard: true`; app shows "contact a licensed professional" |
+| Suggested task | Priority = severity (`UNKNOWN` → `MEDIUM`); due date = review date + 7 / 30 / 90 / 180 days for CRITICAL / HIGH / MEDIUM / LOW |
+| Tasks | One task chain per finding (`409 FINDING_HAS_TASK`); only accepted findings (`409 FINDING_NOT_ACCEPTED`); a finding with a task cannot be rejected |
+| Archived property | Reads allowed; start, retry, review and task creation return `409 PROPERTY_ARCHIVED` |
+| Document deletion | Deletes its analyses and findings; tasks are kept without the link (section 13, decision 3) |
+
+### Decisions (approved 2026-12-11)
+
+1. **Schema change V22** (applied): `attempt` (1–3) and `findings_discarded` on analyses; closed `error_code` list, present exactly when `FAILED`; `completed_at` set exactly when `COMPLETED`; one live analysis per document version; closed finding category list; one seed task per finding.
+2. **Drop unverifiable findings** instead of storing them as "unverified", so every finding shown has a checkable citation.
+3. **Charge quota only on success**, so failures and cancellations never cost the user an analysis.
+4. **Fixed severity and category lists** (above), and the safety-hazard rule.
+5. **Suggested due dates** 7 / 30 / 90 / 180 days by severity.
+6. **Accept/reject can be changed later**, except rejecting a finding that already created a task.
+7. **Task creation lives in this slice** as a batch call; editing and completing tasks belong to FR-08 (slice 5), which reuses `MaintenancePriority` and `TaskInterval`.

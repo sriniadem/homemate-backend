@@ -12,7 +12,7 @@ This repository also holds the approved project documentation, which is the sour
 | `docs/02-design/` | UI/UX, brand identity and design system |
 | `docs/03-architecture/` | System architecture |
 | `docs/04-database/` | Data dictionary, ERD, database notes, `sample/` demo seed |
-| `docs/05-api/` | REST API contracts (Step 5, pending) |
+| `docs/05-api/` | REST API contracts (Step 5, in progress) |
 | `src/main/resources/db/migration/` | Flyway migrations V1–V17 (the only copy; Spring Boot loads `classpath:db/migration`) |
 | `docker-compose.yml`, `.env.example` | Local PostgreSQL 17 + pgvector and Flyway |
 

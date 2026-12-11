@@ -275,16 +275,24 @@ CREATE INDEX ix_warranties_property_expiry ON homemate.warranties USING btree (p
     prompt_version text,
     error_code text,
     completed_at timestamp with time zone,
+    attempt integer NOT NULL DEFAULT 1,
+    findings_discarded integer NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     UNIQUE (property_id, id),
     FOREIGN KEY (property_id, document_version_id) REFERENCES document_versions(property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (requested_by) REFERENCES users(id),
+    CHECK (((attempt >= 1) AND (attempt <= 3))),
+    CHECK (((status = 'COMPLETED'::text) = (completed_at IS NOT NULL))),
+    CHECK ((error_code = ANY (ARRAY['DOCUMENT_UNREADABLE'::text, 'NOT_AN_INSPECTION_REPORT'::text, 'TOO_MANY_PAGES'::text, 'AI_PROVIDER_UNAVAILABLE'::text, 'TIMEOUT'::text, 'INTERNAL'::text]))),
+    CHECK (((status = 'FAILED'::text) = (error_code IS NOT NULL))),
+    CHECK ((findings_discarded >= 0)),
     CHECK ((status = ANY (ARRAY['QUEUED'::text, 'PROCESSING'::text, 'VALIDATING'::text, 'COMPLETED'::text, 'FAILED'::text, 'CANCELLED'::text]))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_inspection_analyses_property ON homemate.inspection_analyses USING btree (property_id, created_at DESC);
 CREATE INDEX ix_inspection_analyses_version ON homemate.inspection_analyses USING btree (property_id, document_version_id);
+CREATE UNIQUE INDEX ux_inspection_analyses_live_version ON homemate.inspection_analyses USING btree (document_version_id) WHERE (status <> ALL (ARRAY['FAILED'::text, 'CANCELLED'::text]));
 ```
 
 ## inspection_findings
@@ -311,6 +319,7 @@ CREATE INDEX ix_inspection_analyses_version ON homemate.inspection_analyses USIN
     FOREIGN KEY (property_id, analysis_id) REFERENCES inspection_analyses(property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (reviewed_by) REFERENCES users(id),
+    CHECK ((category = ANY (ARRAY['STRUCTURAL'::text, 'ROOF'::text, 'EXTERIOR'::text, 'PLUMBING'::text, 'ELECTRICAL'::text, 'HVAC'::text, 'APPLIANCES'::text, 'INTERIOR'::text, 'INSULATION_VENTILATION'::text, 'FIRE_SAFETY'::text, 'GAS'::text, 'WATER_INTRUSION_MOLD'::text, 'PESTS'::text, 'GROUNDS_DRAINAGE'::text, 'OTHER'::text]))),
     CHECK ((((review_status = 'PENDING'::text) AND (reviewed_at IS NULL) AND (reviewed_by IS NULL)) OR ((review_status <> 'PENDING'::text) AND (reviewed_at IS NOT NULL) AND (reviewed_by IS NOT NULL)))),
     CHECK ((review_status = ANY (ARRAY['PENDING'::text, 'ACCEPTED'::text, 'REJECTED'::text]))),
     CHECK ((severity = ANY (ARRAY['LOW'::text, 'MEDIUM'::text, 'HIGH'::text, 'CRITICAL'::text, 'UNKNOWN'::text]))),
@@ -385,6 +394,7 @@ CREATE INDEX ix_maintenance_tasks_appliance ON homemate.maintenance_tasks USING 
 CREATE INDEX ix_maintenance_tasks_finding ON homemate.maintenance_tasks USING btree (property_id, finding_id) WHERE (finding_id IS NOT NULL);
 CREATE INDEX ix_maintenance_tasks_open_due ON homemate.maintenance_tasks USING btree (due_date) WHERE (status = 'OPEN'::text);
 CREATE INDEX ix_maintenance_tasks_property_status_due ON homemate.maintenance_tasks USING btree (property_id, status, due_date);
+CREATE UNIQUE INDEX ux_maintenance_tasks_finding_seed ON homemate.maintenance_tasks USING btree (finding_id) WHERE ((finding_id IS NOT NULL) AND (previous_task_id IS NULL));
 ```
 
 ## maintenance_history

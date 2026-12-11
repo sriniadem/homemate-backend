@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.2.0
+  version: 1.3.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
     Slice 1 (approved 2026-12-11): FR-01 user management, FR-02 property management.
     Slice 2 (approved 2026-12-11): FR-04 appliances and home systems, FR-05 warranties.
     Slice 3 (approved 2026-12-11): FR-06 document vault.
+    Slice 4 (approved 2026-12-11): FR-07 AI inspection analysis.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -32,6 +33,8 @@ tags:
     description: FR-06 — document vault (metadata, versions, downloads)
   - name: Document uploads
     description: FR-06 — signed direct-to-storage uploads, verification and malware scanning
+  - name: Inspection analyses
+    description: FR-07 — AI analysis of inspection reports, homeowner review of findings, task creation
 
 paths:
   /users/me:
@@ -1170,6 +1173,281 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 4: FR-07 inspection analyses =======================
+  /properties/{propertyId}/inspection-analyses:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Inspection analyses]
+      operationId: listInspectionAnalyses
+      summary: List inspection analyses of a property
+      description: Newest first.
+      parameters:
+        - name: documentId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/AnalysisStatus' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of analyses
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionAnalysisPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Inspection analyses]
+      operationId: startInspectionAnalysis
+      summary: Start an AI analysis of an inspection report
+      description: |
+        Preconditions, in order:
+        the document belongs to this property, is not deleted, has category INSPECTION and a clean version
+        (400 VALIDATION_FAILED); the user has granted AI_DOCUMENT_PROCESSING consent (403 AI_CONSENT_REQUIRED);
+        no queued, running or completed analysis exists for that version (409 ANALYSIS_EXISTS, with the existing
+        analysis ID in the error message details); the INSPECTION_ANALYSES_MONTHLY quota has room
+        (403 PLAN_LIMIT_REACHED). One unit of quota is reserved and is charged only if the analysis completes.
+        Returns 202 with the QUEUED analysis; poll it or wait for the push notification.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InspectionAnalysisStartRequest' }
+      responses:
+        '202':
+          description: Analysis queued
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionAnalysisEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      tags: [Inspection analyses]
+      operationId: getInspectionAnalysis
+      summary: Get an analysis with progress and review counts
+      description: Poll every 5–10 seconds while QUEUED, PROCESSING or VALIDATING; leaving the screen does not stop processing.
+      responses:
+        '200':
+          description: Analysis
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionAnalysisEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+    post:
+      tags: [Inspection analyses]
+      operationId: retryInspectionAnalysis
+      summary: Retry a failed analysis
+      description: |
+        Only when status is FAILED and failure.retryable is true (409 ANALYSIS_NOT_RETRYABLE otherwise), at most
+        3 attempts in total (409 RETRY_LIMIT_REACHED). Re-checks consent and quota and reserves quota again.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '202':
+          description: Analysis queued again
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionAnalysisEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+    post:
+      tags: [Inspection analyses]
+      operationId: cancelInspectionAnalysis
+      summary: Cancel a queued or running analysis
+      description: |
+        Allowed while QUEUED, PROCESSING or VALIDATING; the worker stops at its next checkpoint, discards partial
+        results and the quota reservation is released. Idempotent for CANCELLED; other states return 409 ANALYSIS_NOT_CANCELLABLE.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '202':
+          description: Cancellation accepted
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionAnalysisEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}/findings:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      tags: [Inspection analyses]
+      operationId: listInspectionFindings
+      summary: List findings of a completed analysis
+      description: |
+        Ordered by effective severity (CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN), then source page, then id.
+        Empty until the analysis is COMPLETED; findings are only stored after schema and citation validation.
+      parameters:
+        - name: severity
+          in: query
+          schema: { $ref: '#/components/schemas/FindingSeverity' }
+        - name: reviewStatus
+          in: query
+          schema: { $ref: '#/components/schemas/FindingReviewStatus' }
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/FindingCategory' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of findings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionFindingPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}/findings/{findingId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+      - $ref: '#/components/parameters/FindingId'
+    get:
+      tags: [Inspection analyses]
+      operationId: getInspectionFinding
+      summary: Get a finding
+      responses:
+        '200':
+          description: Finding
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionFindingEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}/findings/{findingId}/review:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+      - $ref: '#/components/parameters/FindingId'
+    post:
+      tags: [Inspection analyses]
+      operationId: reviewInspectionFinding
+      summary: Accept (optionally with edits) or reject a finding
+      description: |
+        The AI's original text is never changed; edits are stored separately as the homeowner-confirmed version and
+        become the effective values. A decision can be changed later, except that a finding which already seeded a
+        maintenance task cannot be rejected (409 FINDING_HAS_TASK). `edits` is only allowed with ACCEPT.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FindingReviewRequest' }
+      responses:
+        '200':
+          description: Reviewed finding
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectionFindingEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/inspection-analyses/{analysisId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/AnalysisId'
+    post:
+      tags: [Inspection analyses]
+      operationId: createTasksFromFindings
+      summary: Create maintenance tasks from accepted findings
+      description: |
+        All-or-nothing. Every finding must belong to this analysis and be ACCEPTED (409 FINDING_NOT_ACCEPTED) and must
+        not already have seeded a task (409 FINDING_HAS_TASK). Omitted fields default to the finding's suggestedTask.
+        Returns the created task IDs; tasks are managed through the maintenance API (FR-08).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TasksFromFindingsRequest' }
+      responses:
+        '201':
+          description: Tasks created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TasksFromFindingsEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     cognito:
@@ -1213,6 +1491,16 @@ components:
       schema: { type: string, format: uuid }
     VersionId:
       name: versionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    AnalysisId:
+      name: analysisId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FindingId:
+      name: findingId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -1284,7 +1572,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Forbidden:
-      description: Authenticated but not allowed (ACCOUNT_DELETING, ACCOUNT_DISABLED, PLAN_LIMIT_REACHED, REAUTHENTICATION_REQUIRED)
+      description: Authenticated but not allowed (ACCOUNT_DELETING, ACCOUNT_DISABLED, PLAN_LIMIT_REACHED, REAUTHENTICATION_REQUIRED, AI_CONSENT_REQUIRED)
       headers:
         X-Trace-Id: { $ref: '#/components/headers/TraceId' }
       content:
@@ -1309,7 +1597,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED, UPLOAD_EXPIRED, UPLOAD_NOT_RECEIVED, UPLOAD_NOT_CANCELLABLE)
+      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED, UPLOAD_EXPIRED, UPLOAD_NOT_RECEIVED, UPLOAD_NOT_CANCELLABLE, ANALYSIS_EXISTS, ANALYSIS_NOT_RETRYABLE, RETRY_LIMIT_REACHED, ANALYSIS_NOT_CANCELLABLE, FINDING_HAS_TASK, FINDING_NOT_ACCEPTED)
       headers:
         X-Trace-Id: { $ref: '#/components/headers/TraceId' }
       content:
@@ -1391,6 +1679,13 @@ components:
         - UPLOAD_EXPIRED
         - UPLOAD_NOT_RECEIVED
         - UPLOAD_NOT_CANCELLABLE
+        - AI_CONSENT_REQUIRED
+        - ANALYSIS_EXISTS
+        - ANALYSIS_NOT_RETRYABLE
+        - RETRY_LIMIT_REACHED
+        - ANALYSIS_NOT_CANCELLABLE
+        - FINDING_HAS_TASK
+        - FINDING_NOT_ACCEPTED
         - PAYLOAD_TOO_LARGE
         - RATE_LIMITED
         - INTERNAL_ERROR
@@ -2126,3 +2421,271 @@ components:
         - type: object
           properties:
             data: { $ref: '#/components/schemas/DownloadUrl' }
+
+    # ---------- Inspection analyses (FR-07) ----------
+    AnalysisStatus:
+      type: string
+      description: |
+        QUEUED → PROCESSING (text extraction and AI) → VALIDATING (schema and citation checks) → COMPLETED.
+        FAILED and CANCELLED are terminal. A retry moves FAILED back to QUEUED with attempt + 1.
+      enum: [QUEUED, PROCESSING, VALIDATING, COMPLETED, FAILED, CANCELLED]
+    AnalysisErrorCode:
+      type: string
+      description: |
+        Retryable: AI_PROVIDER_UNAVAILABLE, TIMEOUT, INTERNAL.
+        Not retryable: DOCUMENT_UNREADABLE, NOT_AN_INSPECTION_REPORT, TOO_MANY_PAGES (over 150).
+      enum: [DOCUMENT_UNREADABLE, NOT_AN_INSPECTION_REPORT, TOO_MANY_PAGES, AI_PROVIDER_UNAVAILABLE, TIMEOUT, INTERNAL]
+    FindingSeverity:
+      type: string
+      enum: [CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN]
+    FindingReviewStatus:
+      type: string
+      enum: [PENDING, ACCEPTED, REJECTED]
+    FindingCategory:
+      type: string
+      enum:
+        - STRUCTURAL
+        - ROOF
+        - EXTERIOR
+        - PLUMBING
+        - ELECTRICAL
+        - HVAC
+        - APPLIANCES
+        - INTERIOR
+        - INSULATION_VENTILATION
+        - FIRE_SAFETY
+        - GAS
+        - WATER_INTRUSION_MOLD
+        - PESTS
+        - GROUNDS_DRAINAGE
+        - OTHER
+    MaintenancePriority:
+      type: string
+      enum: [CRITICAL, HIGH, MEDIUM, LOW]
+    IntervalUnit:
+      type: string
+      enum: [DAY, WEEK, MONTH, YEAR]
+    TaskInterval:
+      type: object
+      additionalProperties: false
+      required: [count, unit]
+      description: Recurrence; the next task is created when this one is completed (FR-08).
+      properties:
+        count: { type: integer, minimum: 1, maximum: 365 }
+        unit: { $ref: '#/components/schemas/IntervalUnit' }
+    InspectionAnalysisStartRequest:
+      type: object
+      additionalProperties: false
+      required: [documentId]
+      properties:
+        documentId: { type: string, format: uuid }
+        versionId:
+          type: [string, 'null']
+          format: uuid
+          description: A clean version of that document; defaults to its current version.
+    AnalysisFailure:
+      type: object
+      required: [errorCode, retryable]
+      properties:
+        errorCode: { $ref: '#/components/schemas/AnalysisErrorCode' }
+        retryable:
+          type: boolean
+          description: True only if the code is retryable and fewer than 3 attempts were used.
+    FindingCounts:
+      type: object
+      required: [total, pending, accepted, rejected, bySeverity]
+      properties:
+        total: { type: integer, minimum: 0 }
+        pending: { type: integer, minimum: 0 }
+        accepted: { type: integer, minimum: 0 }
+        rejected: { type: integer, minimum: 0 }
+        bySeverity:
+          type: object
+          required: [CRITICAL, HIGH, MEDIUM, LOW, UNKNOWN]
+          properties:
+            CRITICAL: { type: integer, minimum: 0 }
+            HIGH: { type: integer, minimum: 0 }
+            MEDIUM: { type: integer, minimum: 0 }
+            LOW: { type: integer, minimum: 0 }
+            UNKNOWN: { type: integer, minimum: 0 }
+    InspectionAnalysis:
+      type: object
+      required: [id, documentId, versionId, status, attempt, findingsDiscarded, requestedBy, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        documentId: { type: string, format: uuid }
+        versionId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/AnalysisStatus' }
+        attempt: { type: integer, minimum: 1, maximum: 3 }
+        failure:
+          description: Present only when status is FAILED.
+          oneOf:
+            - $ref: '#/components/schemas/AnalysisFailure'
+            - type: 'null'
+        findingCounts:
+          description: Present only when status is COMPLETED; reflects effective (confirmed) severity.
+          oneOf:
+            - $ref: '#/components/schemas/FindingCounts'
+            - type: 'null'
+        findingsDiscarded:
+          type: integer
+          minimum: 0
+          description: AI findings dropped because their page or excerpt could not be verified in the document.
+        model: { type: [string, 'null'], description: AI model identifier used. }
+        promptVersion: { type: [string, 'null'] }
+        requestedBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    FindingEdits:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Homeowner corrections. Omitted fields keep the AI's value.
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, minLength: 1, maxLength: 4000 }
+        category: { $ref: '#/components/schemas/FindingCategory' }
+        severity: { $ref: '#/components/schemas/FindingSeverity' }
+        recommendation: { type: [string, 'null'], maxLength: 2000 }
+    SuggestedTask:
+      type: object
+      required: [title, priority, dueDate]
+      description: |
+        Computed from effective values. Due date = review date (property time zone) + 7/30/90/180 days for
+        CRITICAL/HIGH/MEDIUM/LOW; priority = severity with UNKNOWN mapped to MEDIUM.
+      properties:
+        title: { type: string }
+        priority: { $ref: '#/components/schemas/MaintenancePriority' }
+        dueDate: { type: string, format: date }
+    InspectionFinding:
+      type: object
+      required: [id, analysisId, title, description, category, severity, safetyHazard, reviewStatus, version]
+      description: |
+        title, description, category, severity, sourcePage, sourceExcerpt and recommendation are the AI's
+        original output and never change. `confirmed` holds the homeowner's edits; effective value = confirmed
+        value if present, otherwise the original. Text fields are stored encrypted (ADR-018).
+      properties:
+        id: { type: string, format: uuid }
+        analysisId: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        category: { $ref: '#/components/schemas/FindingCategory' }
+        severity: { $ref: '#/components/schemas/FindingSeverity' }
+        sourcePage: { type: [integer, 'null'], minimum: 1 }
+        sourceExcerpt: { type: [string, 'null'], description: Verbatim text from the report that supports the finding. }
+        recommendation: { type: [string, 'null'] }
+        safetyHazard:
+          type: boolean
+          description: True when the effective category is GAS, ELECTRICAL, FIRE_SAFETY or STRUCTURAL or the effective severity is CRITICAL. The app shows a "contact a licensed professional" notice.
+        reviewStatus: { $ref: '#/components/schemas/FindingReviewStatus' }
+        reviewedAt: { type: [string, 'null'], format: date-time }
+        reviewedBy: { type: [string, 'null'], format: uuid }
+        confirmed:
+          oneOf:
+            - $ref: '#/components/schemas/FindingEdits'
+            - type: 'null'
+        suggestedTask:
+          description: Present only when ACCEPTED and no task exists yet.
+          oneOf:
+            - $ref: '#/components/schemas/SuggestedTask'
+            - type: 'null'
+        taskId: { type: [string, 'null'], format: uuid, description: The maintenance task this finding seeded. }
+        version: { $ref: '#/components/schemas/Version' }
+    FindingReviewDecision:
+      type: string
+      enum: [ACCEPT, REJECT]
+    FindingReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [decision]
+      properties:
+        decision: { $ref: '#/components/schemas/FindingReviewDecision' }
+        edits:
+          description: Only with ACCEPT; replaces any earlier edits. Sending null with ACCEPT clears earlier edits.
+          oneOf:
+            - $ref: '#/components/schemas/FindingEdits'
+            - type: 'null'
+    TaskFromFindingItem:
+      type: object
+      additionalProperties: false
+      required: [findingId]
+      properties:
+        findingId: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        dueDate: { type: string, format: date, description: Must not be before today in the property time zone. }
+        priority: { $ref: '#/components/schemas/MaintenancePriority' }
+        applianceId: { type: [string, 'null'], format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid, description: At most one of applianceId and homeSystemId. }
+        interval:
+          oneOf:
+            - $ref: '#/components/schemas/TaskInterval'
+            - type: 'null'
+    TasksFromFindingsRequest:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: Each findingId at most once.
+          items: { $ref: '#/components/schemas/TaskFromFindingItem' }
+    TasksFromFindingsResult:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [findingId, taskId]
+            properties:
+              findingId: { type: string, format: uuid }
+              taskId: { type: string, format: uuid }
+    InspectionAnalysisEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/InspectionAnalysis' }
+    InspectionAnalysisPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/InspectionAnalysis' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    InspectionFindingEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/InspectionFinding' }
+    InspectionFindingPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/InspectionFinding' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    TasksFromFindingsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/TasksFromFindingsResult' }
