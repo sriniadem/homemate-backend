@@ -15,6 +15,7 @@ The conventions below apply to every module. Later slices add paths to `openapi.
 - IDs are UUIDs. Timestamps are ISO-8601 UTC with `Z` (`2026-12-11T15:04:05Z`). Property-local dates (due dates, purchase dates) are `YYYY-MM-DD` with no time zone.
 - **Money is a decimal string**, never a JSON number (`"325000.00"`), with a separate ISO 4217 `currency` field. MVP accepts `USD` only. The backend uses `BigDecimal`.
 - Unknown request fields are rejected (`400 VALIDATION_FAILED`) so client typos surface early.
+- Sensitive fields (architecture section 7.1, ADR-018) are encrypted at rest and returned decrypted only to their owner. Contracts are unaffected, but list endpoints do not offer server-side filtering on encrypted fields; any sort or search on them (e.g. property name) is performed by the API after decryption within the caller's own bounded data.
 
 ## 2. Authentication and authorization
 

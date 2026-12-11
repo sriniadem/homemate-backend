@@ -61,5 +61,7 @@ erDiagram
     PROPERTIES ||--o{ AUDIT_EVENTS : references
     USERS ||--o{ CONSENT_RECORDS : references
     USERS ||--o{ IDEMPOTENCY_KEYS : references
+    USERS ||--o{ DATA_KEYS : "user-scope key"
+    PROPERTIES ||--o{ DATA_KEYS : "property-scope key"
 ```
 Cardinalities are simplified: nullable foreign keys are optional; unique foreign keys are at most one. SQL constraints are authoritative.

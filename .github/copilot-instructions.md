@@ -112,7 +112,7 @@ If documents contain conflicting requirements, identify the conflict and request
 - Protect against SSRF, SQL injection and prompt injection.
 - Enforce subscription limits on the backend.
 - Require explicit user confirmation before executing AI-suggested actions.
-- Encrypt sensitive personal fields (currently user email) only through the central FieldEncryptionService (ADR-018); decrypt only to show the value to its owner or when the system must use it; never log, cache or send decrypted values to AI providers.
+- Encrypt all sensitive data listed in architecture section 7.1 (ADR-018) only through the central FieldEncryptionService, using per-user and per-property data keys; never use crypto or KMS APIs elsewhere. Decrypt only to return values to their owner or when the system must use them; never log or cache plaintext or put it in events. Never send personal identifiers to AI providers; send document and conversation content only for AI features the user consented to.
 
 ## Database standards
 
