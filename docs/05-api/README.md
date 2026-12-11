@@ -1,11 +1,12 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slice 1 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–2 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
 | 1 | FR-01 User management, FR-02 Property management | Approved 2026-12-11 |
-| 2+ | FR-03 … FR-12 | Pending |
+| 2 | FR-04 Appliances and home systems, FR-05 Warranties | Approved 2026-12-11 — section 12 |
+| 3+ | FR-03, FR-06 … FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -15,6 +16,9 @@ The conventions below apply to every module. Later slices add paths to `openapi.
 - IDs are UUIDs. Timestamps are ISO-8601 UTC with `Z` (`2026-12-11T15:04:05Z`). Property-local dates (due dates, purchase dates) are `YYYY-MM-DD` with no time zone.
 - **Money is a decimal string**, never a JSON number (`"325000.00"`), with a separate ISO 4217 `currency` field. MVP accepts `USD` only. The backend uses `BigDecimal`.
 - Unknown request fields are rejected (`400 VALIDATION_FAILED`) so client typos surface early.
+- **Property-scoped resources are nested under their property**: `/properties/{propertyId}/<resource>[/{id}]`. The server checks active membership on `propertyId` and looks the child up by `(propertyId, id)`, so a child ID from another property is simply `404`. User-scoped resources stay under `/users/me`.
+- References to other records in a request body (e.g. `homeSystemId`, `documentId`) must belong to the same property; otherwise `400 VALIDATION_FAILED` with field detail code `REFERENCE_NOT_FOUND`, never revealing whether the ID exists elsewhere.
+- Writes to an archived property return `409 PROPERTY_ARCHIVED`; writes to a retired appliance or archived home system return `409 ITEM_RETIRED`.
 - Sensitive fields (architecture section 7.1, ADR-018) are encrypted at rest and returned decrypted only to their owner. Contracts are unaffected, but list endpoints do not offer server-side filtering on encrypted fields; any sort or search on them (e.g. property name) is performed by the API after decryption within the caller's own bounded data.
 
 ## 2. Authentication and authorization
@@ -48,7 +52,7 @@ Every response body except `204` uses one envelope:
 | 401 | `UNAUTHENTICATED` | Missing, expired or invalid token; app refreshes the session or signs in again |
 | 403 | `ACCOUNT_DELETING`, `ACCOUNT_DISABLED`, `REAUTHENTICATION_REQUIRED`, `PLAN_LIMIT_REACHED` | Authenticated but not allowed |
 | 404 | `NOT_FOUND`, `USER_NOT_REGISTERED` | Missing or not accessible |
-| 409 | `VERSION_CONFLICT`, `IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_REQUEST_IN_PROGRESS`, `PROPERTY_ARCHIVED` | State conflict |
+| 409 | `VERSION_CONFLICT`, `IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_REQUEST_IN_PROGRESS`, `PROPERTY_ARCHIVED`, `ITEM_RETIRED` | State conflict |
 | 413 | `PAYLOAD_TOO_LARGE` | Body over limit (default 1 MB for JSON) |
 | 429 | `RATE_LIMITED` | With `Retry-After` |
 | 500 | `INTERNAL_ERROR` | Unexpected; quote `traceId` to support |
@@ -116,3 +120,48 @@ Active-property switching is client state (Zustand) and needs no endpoint. Notif
 3. **US-only addresses, USD-only money and en-US-only locale** for the MVP. They are enum values, so widening later is non-breaking for clients that treat them as open.
 4. **Plan limits** return `403 PLAN_LIMIT_REACHED` within the approved status set.
 5. **Registration replay** returns `200` with the existing user and ignores the body.
+
+## 12. Slice 2 — FR-04 appliances and home systems, FR-05 warranties (approved 2026-12-11)
+
+| Method | Path | Purpose | Notes |
+|---|---|---|---|
+| GET / POST | `/properties/{propertyId}/appliances` | List / add | Filters `includeRetired`, `category`, `homeSystemId`, `q` (name, brand, model); create needs `Idempotency-Key`; APPLIANCES plan limit |
+| GET / PATCH | `/properties/{propertyId}/appliances/{applianceId}` | Read / update | Retired is read-only |
+| POST | `.../appliances/{applianceId}/retire` · `/reinstate` | Retire / reinstate | `If-Match`; reinstate re-checks the plan limit |
+| GET / POST | `/properties/{propertyId}/home-systems` | List / add | Filters `includeArchived`, `category`; no plan limit |
+| GET / PATCH | `/properties/{propertyId}/home-systems/{homeSystemId}` | Read / update | Archived is read-only |
+| POST | `.../home-systems/{homeSystemId}/archive` · `/restore` | Archive / restore | `If-Match`; links are kept |
+| GET / POST | `/properties/{propertyId}/warranties` | List / add | Filters `status` (repeatable), `applianceId`, `homeSystemId`; sorted by expiry, unknown last |
+| GET / PATCH / DELETE | `/properties/{propertyId}/warranties/{warrantyId}` | Read / update / delete | Delete cancels pending expiry reminders; linked document is kept |
+
+Appliance "service history" is served by the maintenance module (FR-08) filtered by `applianceId`; it is not duplicated here.
+
+### Validation rules
+
+| Field | Rule |
+|---|---|
+| Appliance `name` / home system `name` | Required, 1–80 characters |
+| `category` | Enum (`ApplianceCategory`, `HomeSystemCategory`); the database column stays free text so categories can be added without a migration |
+| `brand`, `model`, `serialNumber` | Optional, 1–80 characters; serial number encrypted |
+| `purchasedOn`, `installedOn` | Optional; not in the future (property time zone) |
+| `purchasePrice` | Optional money string ≥ 0, in the property's currency |
+| `notes` | Optional, 1–2000 characters; encrypted |
+| `homeSystemId` (appliance) | Same property, not archived |
+| Warranty `coveredItem` | Exactly one appliance or home system of the same property; not retired/archived when creating or moving |
+| `provider` | Required, 1–120 characters |
+| `policyNumber` | Optional, 1–80 characters; encrypted |
+| `startsOn`, `expiresOn` | Optional; `expiresOn` ≥ `startsOn` (`DATE_ORDER`); unknown expiry allowed |
+| `coverage` | Optional, 1–2000 characters |
+| `documentId` | Same property, not deleted |
+
+### Warranty status (computed, property time zone)
+
+`UPCOMING` (starts after today) · `ACTIVE` · `EXPIRING_SOON` (expires within 30 days) · `EXPIRED` · `UNKNOWN` (no expiry date). The Warranties screen groups Active (`UPCOMING` + `ACTIVE`), Expiring, Expired and Unknown. `daysUntilExpiry` supports badges and sorting.
+
+### Decisions (approved 2026-12-11)
+
+1. **Manuals.** V20 adds optional `documents.appliance_id` / `home_system_id` (same-property composite foreign keys, at most one item per document). The FR-06 document API (slice 3) will accept and filter by them, so manuals and receipts can be attached to an item and listed on its detail screen.
+2. **APPLIANCES plan limit** counts non-retired appliances across all properties the user owns.
+3. **"Expiring soon" window** is 30 days; FR-11 warranty reminders use the same window.
+4. **No delete** for appliances and home systems (retire/archive only); warranties can be deleted.
+5. **Category lists** as defined in `ApplianceCategory` and `HomeSystemCategory`.

@@ -61,6 +61,8 @@ erDiagram
     PROPERTIES ||--o{ AUDIT_EVENTS : references
     USERS ||--o{ CONSENT_RECORDS : references
     USERS ||--o{ IDEMPOTENCY_KEYS : references
+    APPLIANCES ||--o{ DOCUMENTS : "attached manuals/receipts"
+    HOME_SYSTEMS ||--o{ DOCUMENTS : "attached manuals/receipts"
     USERS ||--o{ DATA_KEYS : "user-scope key"
     PROPERTIES ||--o{ DATA_KEYS : "property-scope key"
 ```

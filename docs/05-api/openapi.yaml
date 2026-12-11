@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.0.0
+  version: 1.1.0
   summary: HomeMate homeowner MVP REST API
   description: |
-    Step 5 REST contract. Slice 1 covers FR-01 (user management) and FR-02 (property management).
+    Step 5 REST contract.
+    Slice 1 (approved 2026-12-11): FR-01 user management, FR-02 property management.
+    Slice 2 (approved 2026-12-11): FR-04 appliances and home systems, FR-05 warranties.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
-    and apply to every module. Slice 1 approved 2026-12-11.
+    and apply to every module.
   license:
     name: Proprietary
 servers:
@@ -19,6 +21,12 @@ tags:
     description: FR-01 — current user's profile, preferences, consents and account deletion
   - name: Properties
     description: FR-02 — properties owned by the current user
+  - name: Appliances
+    description: FR-04 — appliances of a property
+  - name: Home systems
+    description: FR-04 — home systems of a property (HVAC, roof, plumbing, ...)
+  - name: Warranties
+    description: FR-05 — warranties covering an appliance or a home system
 
 paths:
   /users/me:
@@ -382,6 +390,477 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 2: FR-04 appliances =======================
+  /properties/{propertyId}/appliances:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Appliances]
+      operationId: listAppliances
+      summary: List appliances of a property
+      description: Ordered by name, then id. Text search covers name, brand and model (serial number and notes are encrypted and not searchable).
+      parameters:
+        - name: includeRetired
+          in: query
+          schema: { type: boolean, default: false }
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/ApplianceCategory' }
+        - name: homeSystemId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: q
+          in: query
+          description: Case-insensitive substring match on name, brand or model.
+          schema: { type: string, minLength: 1, maxLength: 80 }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of appliances
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppliancePageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Appliances]
+      operationId: createAppliance
+      summary: Add an appliance
+      description: |
+        Checks the APPLIANCES plan limit: non-retired appliances across all properties the user owns
+        (403 PLAN_LIMIT_REACHED). homeSystemId must belong to the same property and not be archived.
+        Writes to an archived property return 409 PROPERTY_ARCHIVED.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplianceCreateRequest' }
+      responses:
+        '201':
+          description: Appliance created
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplianceEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/appliances/{applianceId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ApplianceId'
+    get:
+      tags: [Appliances]
+      operationId: getAppliance
+      summary: Get an appliance
+      responses:
+        '200':
+          description: Appliance
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplianceEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Appliances]
+      operationId: updateAppliance
+      summary: Update an appliance
+      description: Merge-patch. Retired appliances are read-only (409 ITEM_RETIRED); reinstate first.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplianceUpdateRequest' }
+      responses:
+        '200':
+          description: Updated appliance
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplianceEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/appliances/{applianceId}/retire:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ApplianceId'
+    post:
+      tags: [Appliances]
+      operationId: retireAppliance
+      summary: Retire an appliance
+      description: Sets retiredAt; warranties, tasks, expenses and history stay linked. Idempotent (already retired returns 200).
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Retired appliance
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplianceEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/appliances/{applianceId}/reinstate:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ApplianceId'
+    post:
+      tags: [Appliances]
+      operationId: reinstateAppliance
+      summary: Reinstate a retired appliance
+      description: Clears retiredAt after re-checking the APPLIANCES plan limit. Idempotent.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Reinstated appliance
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplianceEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  # ======================= Slice 2: FR-04 home systems =======================
+  /properties/{propertyId}/home-systems:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Home systems]
+      operationId: listHomeSystems
+      summary: List home systems of a property
+      description: Ordered by name, then id.
+      parameters:
+        - name: includeArchived
+          in: query
+          schema: { type: boolean, default: false }
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/HomeSystemCategory' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of home systems
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeSystemPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Home systems]
+      operationId: createHomeSystem
+      summary: Add a home system
+      description: No plan limit. Writes to an archived property return 409 PROPERTY_ARCHIVED.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HomeSystemCreateRequest' }
+      responses:
+        '201':
+          description: Home system created
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeSystemEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/home-systems/{homeSystemId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/HomeSystemId'
+    get:
+      tags: [Home systems]
+      operationId: getHomeSystem
+      summary: Get a home system
+      responses:
+        '200':
+          description: Home system
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeSystemEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Home systems]
+      operationId: updateHomeSystem
+      summary: Update a home system
+      description: Merge-patch. Archived home systems are read-only (409 ITEM_RETIRED); restore first.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HomeSystemUpdateRequest' }
+      responses:
+        '200':
+          description: Updated home system
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeSystemEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/home-systems/{homeSystemId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/HomeSystemId'
+    post:
+      tags: [Home systems]
+      operationId: archiveHomeSystem
+      summary: Archive a home system
+      description: Sets archivedAt (column retired_at). Linked appliances, warranties and tasks keep their links. Idempotent.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Archived home system
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeSystemEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/home-systems/{homeSystemId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/HomeSystemId'
+    post:
+      tags: [Home systems]
+      operationId: restoreHomeSystem
+      summary: Restore an archived home system
+      description: Clears archivedAt. Idempotent.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Restored home system
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeSystemEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  # ======================= Slice 2: FR-05 warranties =======================
+  /properties/{propertyId}/warranties:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Warranties]
+      operationId: listWarranties
+      summary: List warranties of a property
+      description: |
+        Ordered by expiresOn ascending (unknown expiry last), then id. status is computed in the property's
+        time zone (see WarrantyStatus).
+      parameters:
+        - name: status
+          in: query
+          description: Filter by computed status; repeat to combine (status=ACTIVE&status=EXPIRING_SOON).
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/WarrantyStatus' }
+        - name: applianceId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: homeSystemId
+          in: query
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of warranties
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarrantyPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Warranties]
+      operationId: createWarranty
+      summary: Add a warranty
+      description: |
+        Covers exactly one appliance or home system of the same property; the covered item must not be
+        retired/archived (409 ITEM_RETIRED). documentId, if given, must be a non-deleted document of the same property.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarrantyCreateRequest' }
+      responses:
+        '201':
+          description: Warranty created
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarrantyEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/warranties/{warrantyId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/WarrantyId'
+    get:
+      tags: [Warranties]
+      operationId: getWarranty
+      summary: Get a warranty
+      responses:
+        '200':
+          description: Warranty
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarrantyEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Warranties]
+      operationId: updateWarranty
+      summary: Update a warranty
+      description: Merge-patch. Replacing coveredItem moves the warranty to another item of the same property.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarrantyUpdateRequest' }
+      responses:
+        '200':
+          description: Updated warranty
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WarrantyEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Warranties]
+      operationId: deleteWarranty
+      summary: Delete a warranty
+      description: Permanently deletes the warranty record and cancels its pending expiry reminders. A linked document is not deleted.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Deleted
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     cognito:
@@ -395,6 +874,21 @@ components:
   parameters:
     PropertyId:
       name: propertyId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ApplianceId:
+      name: applianceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    HomeSystemId:
+      name: homeSystemId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    WarrantyId:
+      name: warrantyId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -491,7 +985,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED)
+      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED)
       headers:
         X-Trace-Id: { $ref: '#/components/headers/TraceId' }
       content:
@@ -562,6 +1056,7 @@ components:
         - IDEMPOTENCY_KEY_REUSED
         - IDEMPOTENCY_REQUEST_IN_PROGRESS
         - PROPERTY_ARCHIVED
+        - ITEM_RETIRED
         - PAYLOAD_TOO_LARGE
         - RATE_LIMITED
         - INTERNAL_ERROR
@@ -570,7 +1065,7 @@ components:
       required: [field, code, message]
       properties:
         field: { type: string, description: 'JSON property path, e.g. address.postalCode' }
-        code: { type: string, examples: [REQUIRED, TOO_LONG, OUT_OF_RANGE, INVALID_FORMAT, INVALID_TIMEZONE] }
+        code: { type: string, examples: [REQUIRED, TOO_LONG, OUT_OF_RANGE, INVALID_FORMAT, INVALID_TIMEZONE, REFERENCE_NOT_FOUND, DATE_ORDER] }
         message: { type: string }
     PlanLimitDetails:
       type: object
@@ -847,4 +1342,255 @@ components:
                 items:
                   type: array
                   items: { $ref: '#/components/schemas/Property' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+
+    # ---------- Slice 2: appliances ----------
+    ApplianceCategory:
+      type: string
+      enum: [REFRIGERATOR, FREEZER, DISHWASHER, WASHER, DRYER, OVEN_RANGE, COOKTOP, MICROWAVE, RANGE_HOOD,
+             GARBAGE_DISPOSAL, WATER_HEATER, FURNACE, AIR_CONDITIONER, HEAT_PUMP, BOILER, DEHUMIDIFIER,
+             HUMIDIFIER, AIR_PURIFIER, WATER_SOFTENER, WATER_FILTER, SUMP_PUMP, GARAGE_DOOR_OPENER,
+             SMOKE_CO_DETECTOR, GENERATOR, OTHER]
+    ShortText:
+      type: string
+      minLength: 1
+      maxLength: 80
+    Appliance:
+      type: object
+      required: [id, propertyId, name, category, currency, retired, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        propertyId: { type: string, format: uuid }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+        name: { $ref: '#/components/schemas/ShortText' }
+        category: { $ref: '#/components/schemas/ApplianceCategory' }
+        brand: { type: [string, 'null'], maxLength: 80 }
+        model: { type: [string, 'null'], maxLength: 80 }
+        serialNumber: { type: [string, 'null'], maxLength: 80, description: Encrypted at rest. }
+        purchasedOn: { type: [string, 'null'], format: date }
+        installedOn: { type: [string, 'null'], format: date }
+        purchasePrice:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+        currency:
+          allOf:
+            - $ref: '#/components/schemas/CurrencyCode'
+          readOnly: true
+          description: The property's currency; appliance prices are always in it.
+        notes: { type: [string, 'null'], maxLength: 2000, description: Encrypted at rest. }
+        retired: { type: boolean }
+        retiredAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    ApplianceCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, category]
+      description: purchasedOn and installedOn must not be in the future (property time zone).
+      properties:
+        name: { $ref: '#/components/schemas/ShortText' }
+        category: { $ref: '#/components/schemas/ApplianceCategory' }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+        brand: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        model: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        serialNumber: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        purchasedOn: { type: [string, 'null'], format: date }
+        installedOn: { type: [string, 'null'], format: date }
+        purchasePrice:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+        notes: { type: [string, 'null'], minLength: 1, maxLength: 2000 }
+    ApplianceUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Same rules as create; name and category cannot be null.
+      properties:
+        name: { $ref: '#/components/schemas/ShortText' }
+        category: { $ref: '#/components/schemas/ApplianceCategory' }
+        homeSystemId: { type: [string, 'null'], format: uuid }
+        brand: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        model: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        serialNumber: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        purchasedOn: { type: [string, 'null'], format: date }
+        installedOn: { type: [string, 'null'], format: date }
+        purchasePrice:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+        notes: { type: [string, 'null'], minLength: 1, maxLength: 2000 }
+    ApplianceEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Appliance' }
+    AppliancePageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Appliance' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+
+    # ---------- Slice 2: home systems ----------
+    HomeSystemCategory:
+      type: string
+      enum: [HVAC, ROOF, PLUMBING, ELECTRICAL, WATER_HEATING, FOUNDATION, EXTERIOR, WINDOWS_DOORS,
+             INSULATION, ATTIC, BASEMENT_CRAWLSPACE, SEPTIC, WELL, IRRIGATION, POOL_SPA, SOLAR, SECURITY, OTHER]
+    HomeSystem:
+      type: object
+      required: [id, propertyId, name, category, archived, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        propertyId: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/ShortText' }
+        category: { $ref: '#/components/schemas/HomeSystemCategory' }
+        installedOn: { type: [string, 'null'], format: date }
+        notes: { type: [string, 'null'], maxLength: 2000, description: Encrypted at rest. }
+        archived: { type: boolean }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    HomeSystemCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, category]
+      description: installedOn must not be in the future (property time zone).
+      properties:
+        name: { $ref: '#/components/schemas/ShortText' }
+        category: { $ref: '#/components/schemas/HomeSystemCategory' }
+        installedOn: { type: [string, 'null'], format: date }
+        notes: { type: [string, 'null'], minLength: 1, maxLength: 2000 }
+    HomeSystemUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Same rules as create; name and category cannot be null.
+      properties:
+        name: { $ref: '#/components/schemas/ShortText' }
+        category: { $ref: '#/components/schemas/HomeSystemCategory' }
+        installedOn: { type: [string, 'null'], format: date }
+        notes: { type: [string, 'null'], minLength: 1, maxLength: 2000 }
+    HomeSystemEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/HomeSystem' }
+    HomeSystemPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/HomeSystem' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+
+    # ---------- Slice 2: warranties ----------
+    CoveredItemType:
+      type: string
+      enum: [APPLIANCE, HOME_SYSTEM]
+    CoveredItemRef:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type: { $ref: '#/components/schemas/CoveredItemType' }
+        id: { type: string, format: uuid }
+    CoveredItem:
+      type: object
+      required: [type, id, name, retired]
+      properties:
+        type: { $ref: '#/components/schemas/CoveredItemType' }
+        id: { type: string, format: uuid }
+        name: { type: string }
+        retired: { type: boolean, description: True if the appliance is retired or the home system archived. }
+    WarrantyStatus:
+      type: string
+      description: |
+        Computed for "today" in the property's time zone. UPCOMING: startsOn after today.
+        ACTIVE: started (or no start date) and expiresOn more than 30 days away.
+        EXPIRING_SOON: expiresOn within the next 30 days (inclusive). EXPIRED: expiresOn before today.
+        UNKNOWN: no expiresOn.
+      enum: [UPCOMING, ACTIVE, EXPIRING_SOON, EXPIRED, UNKNOWN]
+    Warranty:
+      type: object
+      required: [id, propertyId, coveredItem, provider, status, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        propertyId: { type: string, format: uuid }
+        coveredItem: { $ref: '#/components/schemas/CoveredItem' }
+        provider: { type: string, maxLength: 120 }
+        policyNumber: { type: [string, 'null'], maxLength: 80, description: Encrypted at rest. }
+        startsOn: { type: [string, 'null'], format: date }
+        expiresOn: { type: [string, 'null'], format: date }
+        coverage: { type: [string, 'null'], maxLength: 2000 }
+        documentId: { type: [string, 'null'], format: uuid }
+        status: { $ref: '#/components/schemas/WarrantyStatus' }
+        daysUntilExpiry:
+          type: [integer, 'null']
+          description: Days from today (property time zone) to expiresOn; negative when expired; null when unknown.
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    WarrantyCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [coveredItem, provider]
+      description: expiresOn must not precede startsOn (400 VALIDATION_FAILED, detail code DATE_ORDER).
+      properties:
+        coveredItem: { $ref: '#/components/schemas/CoveredItemRef' }
+        provider: { type: string, minLength: 1, maxLength: 120 }
+        policyNumber: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        startsOn: { type: [string, 'null'], format: date }
+        expiresOn: { type: [string, 'null'], format: date }
+        coverage: { type: [string, 'null'], minLength: 1, maxLength: 2000 }
+        documentId: { type: [string, 'null'], format: uuid }
+    WarrantyUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Same rules as create; coveredItem and provider cannot be null.
+      properties:
+        coveredItem: { $ref: '#/components/schemas/CoveredItemRef' }
+        provider: { type: string, minLength: 1, maxLength: 120 }
+        policyNumber: { type: [string, 'null'], minLength: 1, maxLength: 80 }
+        startsOn: { type: [string, 'null'], format: date }
+        expiresOn: { type: [string, 'null'], format: date }
+        coverage: { type: [string, 'null'], minLength: 1, maxLength: 2000 }
+        documentId: { type: [string, 'null'], format: uuid }
+    WarrantyEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Warranty' }
+    WarrantyPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Warranty' }
                 page: { $ref: '#/components/schemas/PageMeta' }

@@ -1,6 +1,5 @@
-SET
 # HomeMate physical data dictionary
-Generated from the live schema after V19 (Flyway). Migrations in `src/main/resources/db/migration/` are authoritative; regenerate this file after each migration.
+Generated from the live schema (Flyway). Migrations in `src/main/resources/db/migration/` are authoritative; regenerate this file after each migration.
 
 Columns ending in `_encrypted` use domain `encrypted_value` and hold FieldEncryptionService ciphertext (ADR-018, architecture section 7.1).
 
@@ -178,13 +177,20 @@ CREATE INDEX ix_document_uploads_status_expiry ON homemate.document_uploads USIN
     created_by uuid NOT NULL,
     deleted_at timestamp with time zone,
     title_encrypted encrypted_value NOT NULL,
+    appliance_id uuid,
+    home_system_id uuid,
     PRIMARY KEY (id),
     UNIQUE (property_id, id),
+    FOREIGN KEY (property_id, appliance_id) REFERENCES appliances(property_id, id),
     FOREIGN KEY (created_by) REFERENCES users(id),
+    FOREIGN KEY (property_id, home_system_id) REFERENCES home_systems(property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     CHECK ((category = ANY (ARRAY['INSPECTION'::text, 'WARRANTY'::text, 'RECEIPT'::text, 'INSURANCE'::text, 'CLOSING'::text, 'PERMIT'::text, 'REPAIR'::text, 'MANUAL'::text, 'OTHER'::text]))),
+    CHECK ((num_nonnulls(appliance_id, home_system_id) <= 1)),
     CHECK ((version >= 0))
 -- indexes
+CREATE INDEX ix_documents_appliance ON homemate.documents USING btree (property_id, appliance_id) WHERE ((appliance_id IS NOT NULL) AND (deleted_at IS NULL));
+CREATE INDEX ix_documents_home_system ON homemate.documents USING btree (property_id, home_system_id) WHERE ((home_system_id IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX ix_documents_property_category ON homemate.documents USING btree (property_id, category) WHERE (deleted_at IS NULL);
 ```
 
