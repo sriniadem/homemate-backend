@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.4.0
+  version: 1.5.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
@@ -10,6 +10,7 @@ info:
     Slice 3 (approved 2026-12-11): FR-06 document vault.
     Slice 4 (approved 2026-12-11): FR-07 AI inspection analysis.
     Slice 5 (approved 2026-12-11): FR-08 maintenance.
+    Slice 6 (approved 2026-12-11): FR-09 AI assistant.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -38,6 +39,8 @@ tags:
     description: FR-07 — AI analysis of inspection reports, homeowner review of findings, task creation
   - name: Maintenance
     description: FR-08 — suggested and manual tasks, recurrence, completion, history and calendar
+  - name: AI assistant
+    description: FR-09 — property-aware questions with cited, streamed answers and confirmed actions
 
 paths:
   /users/me:
@@ -1751,6 +1754,360 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 6: FR-09 AI assistant =======================
+  /properties/{propertyId}/ai/conversations:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [AI assistant]
+      operationId: listAiConversations
+      summary: List the caller's conversations for a property
+      description: Most recently active first.
+      parameters:
+        - name: archived
+          in: query
+          schema: { type: boolean, default: false }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of conversations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiConversationPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [AI assistant]
+      operationId: createAiConversation
+      summary: Start a conversation
+      description: |
+        Creates an empty conversation; the title defaults to the first 60 characters of the first question.
+        Archived property returns 409 PROPERTY_ARCHIVED.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiConversationCreateRequest' }
+      responses:
+        '201':
+          description: Conversation created
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiConversationEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/conversations/{conversationId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ConversationId'
+    get:
+      tags: [AI assistant]
+      operationId: getAiConversation
+      summary: Get a conversation
+      responses:
+        '200':
+          description: Conversation
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiConversationEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [AI assistant]
+      operationId: updateAiConversation
+      summary: Rename, archive or unarchive a conversation
+      description: Merge-patch. Archived conversations are read-only until unarchived.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiConversationUpdateRequest' }
+      responses:
+        '200':
+          description: Updated conversation
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiConversationEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [AI assistant]
+      operationId: deleteAiConversation
+      summary: Permanently delete a conversation
+      description: |
+        Deletes the conversation, its messages and its actions; a running answer is cancelled first. Tasks already
+        created from confirmed actions are kept. Not reversible.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Deleted
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/conversations/{conversationId}/messages:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ConversationId'
+    get:
+      tags: [AI assistant]
+      operationId: listAiMessages
+      summary: List messages, newest first
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of messages
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiMessagePageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [AI assistant]
+      operationId: askAiQuestion
+      summary: Ask a question and stream the answer
+      description: |
+        Checks run before the stream opens and fail with a normal JSON error:
+        AI_DOCUMENT_PROCESSING consent (403 AI_CONSENT_REQUIRED); AI_QUESTIONS_MONTHLY quota, one unit reserved
+        (403 PLAN_LIMIT_REACHED); conversation not archived (409 CONVERSATION_ARCHIVED), under 100 questions
+        (409 CONVERSATION_FULL) and with no answer in progress (409 ANSWER_IN_PROGRESS); property not archived.
+
+        Then the response is a Server-Sent Events stream: each frame is "event: <type>" plus "data: <one AiStreamEvent as JSON>",
+        with comment heartbeats every 15 seconds. The answer keeps generating if the
+        connection drops; recover it with GET .../messages/{messageId}. Sending the same clientMessageId again
+        does not ask again: it replays the stored exchange as `start` + `done` (or the current state while running).
+        The quota unit is charged when the answer completes or is cancelled, and released if it fails.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiQuestionRequest' }
+      responses:
+        '200':
+          description: Answer stream
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/AiStreamEvent' }
+              examples:
+                stream:
+                  value: |
+                    event: start
+                    data: {"type":"start","userMessage":{"id":"…"},"assistantMessageId":"…"}
+
+                    event: delta
+                    data: {"type":"delta","text":"Your furnace warranty "}
+
+                    event: done
+                    data: {"type":"done","message":{"id":"…","status":"COMPLETED"}}
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/conversations/{conversationId}/messages/{messageId}:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ConversationId'
+      - $ref: '#/components/parameters/MessageId'
+    get:
+      tags: [AI assistant]
+      operationId: getAiMessage
+      summary: Get a message (recovery after a dropped stream)
+      responses:
+        '200':
+          description: Message
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiMessageEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/conversations/{conversationId}/messages/{messageId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ConversationId'
+      - $ref: '#/components/parameters/MessageId'
+    post:
+      tags: [AI assistant]
+      operationId: cancelAiAnswer
+      summary: Stop a streaming answer
+      description: |
+        Assistant messages only. A STREAMING answer becomes CANCELLED and keeps the text generated so far
+        (no sources or actions). Any other state returns 200 with the message unchanged.
+      responses:
+        '200':
+          description: Message
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiMessageEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/conversations/{conversationId}/messages/{messageId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ConversationId'
+      - $ref: '#/components/parameters/MessageId'
+    post:
+      tags: [AI assistant]
+      operationId: retryAiAnswer
+      summary: Regenerate a failed or cancelled answer and stream it
+      description: |
+        Only the latest assistant message of the conversation, and only when FAILED or CANCELLED
+        (409 MESSAGE_NOT_RETRYABLE). Same checks and stream format as asking; reserves a new quota unit.
+        The answer is regenerated in place (same message id).
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Answer stream
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/AiStreamEvent' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/suggested-prompts:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [AI assistant]
+      operationId: listAiSuggestedPrompts
+      summary: Starter questions for this property
+      description: Up to 6 questions built by rules from the property's records (no AI call, no quota).
+      responses:
+        '200':
+          description: Suggested prompts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSuggestedPromptsEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/actions/{actionId}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ActionId'
+    post:
+      tags: [AI assistant]
+      operationId: confirmAiAction
+      summary: Confirm and execute a suggested action
+      description: |
+        The only way an AI suggestion changes data. Only PENDING actions (409 ACTION_NOT_PENDING) that have not
+        expired (409 ACTION_EXPIRED, 24 hours). The caller may adjust the proposed values first. The payload is
+        re-validated exactly like the target API (for CREATE_MAINTENANCE_TASK: POST /maintenance/tasks), with
+        fresh permission, archived/retired checks and plan limits. Confirming an EXECUTED action returns 200
+        with the original result.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiActionConfirmRequest' }
+      responses:
+        '200':
+          description: Executed action with the created resource
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiActionEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /properties/{propertyId}/ai/actions/{actionId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+      - $ref: '#/components/parameters/ActionId'
+    post:
+      tags: [AI assistant]
+      operationId: rejectAiAction
+      summary: Decline a suggested action
+      description: PENDING → REJECTED. Already REJECTED or EXPIRED returns 200; EXECUTED returns 409 ACTION_NOT_PENDING.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Rejected action
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiActionEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     cognito:
@@ -1809,6 +2166,21 @@ components:
       schema: { type: string, format: uuid }
     TaskId:
       name: taskId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ActionId:
+      name: actionId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -1905,7 +2277,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED, UPLOAD_EXPIRED, UPLOAD_NOT_RECEIVED, UPLOAD_NOT_CANCELLABLE, ANALYSIS_EXISTS, ANALYSIS_NOT_RETRYABLE, RETRY_LIMIT_REACHED, ANALYSIS_NOT_CANCELLABLE, FINDING_HAS_TASK, FINDING_NOT_ACCEPTED, TASK_NOT_OPEN)
+      description: State conflict (VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUEST_IN_PROGRESS, PROPERTY_ARCHIVED, ITEM_RETIRED, UPLOAD_EXPIRED, UPLOAD_NOT_RECEIVED, UPLOAD_NOT_CANCELLABLE, ANALYSIS_EXISTS, ANALYSIS_NOT_RETRYABLE, RETRY_LIMIT_REACHED, ANALYSIS_NOT_CANCELLABLE, FINDING_HAS_TASK, FINDING_NOT_ACCEPTED, TASK_NOT_OPEN, CONVERSATION_ARCHIVED, CONVERSATION_FULL, ANSWER_IN_PROGRESS, MESSAGE_NOT_RETRYABLE, ACTION_NOT_PENDING, ACTION_EXPIRED)
       headers:
         X-Trace-Id: { $ref: '#/components/headers/TraceId' }
       content:
@@ -1995,6 +2367,12 @@ components:
         - FINDING_HAS_TASK
         - FINDING_NOT_ACCEPTED
         - TASK_NOT_OPEN
+        - CONVERSATION_ARCHIVED
+        - CONVERSATION_FULL
+        - ANSWER_IN_PROGRESS
+        - MESSAGE_NOT_RETRYABLE
+        - ACTION_NOT_PENDING
+        - ACTION_EXPIRED
         - PAYLOAD_TOO_LARGE
         - RATE_LIMITED
         - INTERNAL_ERROR
@@ -3216,3 +3594,253 @@ components:
                   type: array
                   items: { $ref: '#/components/schemas/MaintenanceSuggestion' }
                 page: { $ref: '#/components/schemas/PageMeta' }
+
+    # ---------- AI assistant (FR-09) ----------
+    AiConversationTitle:
+      type: string
+      minLength: 1
+      maxLength: 120
+      description: Stored encrypted (ADR-018).
+    AiConversation:
+      type: object
+      required: [id, propertyId, archived, questionCount, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        propertyId: { type: string, format: uuid }
+        title:
+          oneOf:
+            - $ref: '#/components/schemas/AiConversationTitle'
+            - type: 'null'
+        archived: { type: boolean }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        questionCount: { type: integer, minimum: 0, maximum: 100 }
+        lastMessageAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    AiConversationCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title: { $ref: '#/components/schemas/AiConversationTitle' }
+    AiConversationUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title: { $ref: '#/components/schemas/AiConversationTitle' }
+        archived: { type: boolean }
+    AiQuestionRequest:
+      type: object
+      additionalProperties: false
+      required: [clientMessageId, content]
+      properties:
+        clientMessageId:
+          type: string
+          format: uuid
+          description: Generated by the app per question; makes resending safe.
+        content:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The question. Stored encrypted; email addresses and phone numbers are masked before it is sent to the AI provider.
+    AiMessageRole:
+      type: string
+      enum: [USER, ASSISTANT]
+    AiMessageStatus:
+      type: string
+      description: USER messages are always COMPLETED.
+      enum: [STREAMING, COMPLETED, FAILED, CANCELLED]
+    AiGrounding:
+      type: string
+      description: |
+        GROUNDED: based on this property's records or documents (cited).
+        GENERAL: general home-care guidance, not specific to this property's records.
+        UNCERTAIN: not enough information; the app shows the answer as uncertain.
+      enum: [GROUNDED, GENERAL, UNCERTAIN]
+    AiErrorCode:
+      type: string
+      description: Retryable except CONTENT_BLOCKED.
+      enum: [AI_PROVIDER_UNAVAILABLE, TIMEOUT, SPEND_LIMIT_REACHED, CONTENT_BLOCKED, INTERNAL]
+    AiSourceType:
+      type: string
+      enum: [DOCUMENT, APPLIANCE, HOME_SYSTEM, WARRANTY, MAINTENANCE_TASK, INSPECTION_FINDING, MAINTENANCE_GUIDANCE]
+    AiSource:
+      type: object
+      required: [index, type, title]
+      description: |
+        A record or document passage the answer relies on; [n] markers in the answer refer to index n.
+        Only sources the server actually supplied to the model for this question are kept.
+      properties:
+        index: { type: integer, minimum: 1 }
+        type: { $ref: '#/components/schemas/AiSourceType' }
+        resourceId: { type: [string, 'null'], format: uuid, description: 'ID of the record; for DOCUMENT, the document ID.' }
+        versionId: { type: [string, 'null'], format: uuid, description: DOCUMENT only. }
+        page: { type: [integer, 'null'], minimum: 1, description: DOCUMENT only. }
+        title: { type: string }
+        excerpt: { type: [string, 'null'], maxLength: 500 }
+    AiActionType:
+      type: string
+      enum: [CREATE_MAINTENANCE_TASK]
+    AiActionStatus:
+      type: string
+      enum: [PENDING, EXECUTED, REJECTED, EXPIRED]
+    AiAction:
+      type: object
+      required: [id, messageId, actionType, status, proposal, expiresAt, version]
+      description: A suggestion shown as a confirmation card. Nothing happens until the owner confirms it.
+      properties:
+        id: { type: string, format: uuid }
+        messageId: { type: string, format: uuid }
+        actionType: { $ref: '#/components/schemas/AiActionType' }
+        status: { $ref: '#/components/schemas/AiActionStatus' }
+        proposal:
+          description: Proposed request for the target API; stored encrypted.
+          allOf:
+            - $ref: '#/components/schemas/MaintenanceTaskCreateRequest'
+        expiresAt: { type: string, format: date-time }
+        executedAt: { type: [string, 'null'], format: date-time }
+        taskId: { type: [string, 'null'], format: uuid, description: The task created when confirmed. }
+        version: { $ref: '#/components/schemas/Version' }
+    AiActionConfirmRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        overrides:
+          description: Values the owner changed on the confirmation card; they replace the proposed ones.
+          allOf:
+            - $ref: '#/components/schemas/MaintenanceTaskCreateRequest'
+    AiMessageError:
+      type: object
+      required: [code, retryable]
+      properties:
+        code: { $ref: '#/components/schemas/AiErrorCode' }
+        retryable: { type: boolean }
+    AiMessage:
+      type: object
+      required: [id, conversationId, role, status, content, sources, actions, safetyNotice, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid }
+        role: { $ref: '#/components/schemas/AiMessageRole' }
+        status: { $ref: '#/components/schemas/AiMessageStatus' }
+        content:
+          type: string
+          description: Question or answer text (plain text with [n] source markers); stored encrypted. Partial while STREAMING.
+        clientMessageId: { type: [string, 'null'], format: uuid, description: USER messages only. }
+        replyToMessageId: { type: [string, 'null'], format: uuid, description: ASSISTANT messages only. }
+        grounding:
+          description: COMPLETED assistant messages only.
+          oneOf:
+            - $ref: '#/components/schemas/AiGrounding'
+            - type: 'null'
+        safetyNotice:
+          type: boolean
+          description: True when the topic involves gas, electrical, fire or structural hazards; the answer recommends a licensed professional and gives no do-it-yourself repair steps.
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/AiSource' }
+        actions:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/AiAction' }
+        error:
+          description: FAILED only.
+          oneOf:
+            - $ref: '#/components/schemas/AiMessageError'
+            - type: 'null'
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    AiStreamEvent:
+      description: |
+        Data of one SSE frame; the SSE event name equals `type`. Order: start, zero or more delta, then exactly one
+        done or error. Deltas are provisional text: the app must replace it with `done.message.content`, which is the
+        validated answer (invalid source markers removed; unsafe content replaced by a safe response).
+      oneOf:
+        - type: object
+          required: [type, userMessage, assistantMessageId]
+          properties:
+            type: { const: start }
+            userMessage: { $ref: '#/components/schemas/AiMessage' }
+            assistantMessageId: { type: string, format: uuid }
+        - type: object
+          required: [type, text]
+          properties:
+            type: { const: delta }
+            text: { type: string }
+        - type: object
+          required: [type, message]
+          properties:
+            type: { const: done }
+            message: { $ref: '#/components/schemas/AiMessage' }
+        - type: object
+          required: [type, error, message]
+          properties:
+            type: { const: error }
+            error: { $ref: '#/components/schemas/ApiError' }
+            message: { $ref: '#/components/schemas/AiMessage' }
+      discriminator:
+        propertyName: type
+    AiSuggestedPrompt:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, maxLength: 200 }
+    AiConversationEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/AiConversation' }
+    AiConversationPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/AiConversation' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    AiMessageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/AiMessage' }
+    AiMessagePageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, page]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/AiMessage' }
+                page: { $ref: '#/components/schemas/PageMeta' }
+    AiActionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/AiAction' }
+    AiSuggestedPromptsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 6
+                  items: { $ref: '#/components/schemas/AiSuggestedPrompt' }

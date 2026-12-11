@@ -1,6 +1,6 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–5 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–6 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
@@ -9,7 +9,8 @@ Status: **Slices 1–5 approved (2026-12-11).** Machine-readable contract: [open
 | 3 | FR-06 Document vault | Approved 2026-12-11 — section 13 |
 | 4 | FR-07 AI inspection analysis | Approved 2026-12-11 — section 14 |
 | 5 | FR-08 Maintenance | Approved 2026-12-11 — section 15 |
-| 6+ | FR-03, FR-09 … FR-12 | Pending |
+| 6 | FR-09 AI assistant | Approved 2026-12-11 — section 16 |
+| 7+ | FR-03, FR-10 … FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -367,3 +368,70 @@ Tasks from inspection findings are created through `/inspection-analyses/{analys
 6. **Calendar shows existing tasks only**; future occurrences beyond the next are not projected.
 7. **Suggestion rules** as above, matched by item category only. Climate, property age and manufacturer rules (architecture section 10) come later, when the catalog supports them.
 8. **Open item — template catalog content.** The curated templates (titles, intervals, guidance, sources) still need to be written and reviewed; they will be added as a separate reference-data migration. Until then, suggestions are empty.
+
+## 16. Slice 6 — FR-09 AI assistant (approved 2026-12-11)
+
+### Ask and stream
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant API
+    participant AI as OpenAI
+    App->>API: POST /ai/conversations/{id}/messages {clientMessageId, content}
+    Note over API: consent, quota (reserve 1), not archived, < 100 questions, no answer running
+    API-->>App: 200 text/event-stream — start {userMessage, assistantMessageId}
+    Note over API: authorize property → facts from records + document passages (vector search, decrypt, re-rank) + guidance
+    API->>AI: bounded context, no personal identifiers, report text marked as data
+    AI-->>API: tokens
+    API-->>App: delta … delta (provisional text)
+    Note over API: validate sources, safety and actions; save encrypted; commit quota
+    API-->>App: done {message: content, sources, grounding, safetyNotice, actions}
+    App->>API: POST /ai/actions/{actionId}/confirm (optional overrides) + If-Match
+    API-->>App: 200 action EXECUTED + taskId
+```
+
+If the connection drops, the answer still finishes; the app reloads it with `GET .../messages/{messageId}`.
+
+### Endpoints
+
+| Method | Path (under `/properties/{propertyId}/ai`) | Purpose | Notes |
+|---|---|---|---|
+| GET / POST | `/conversations` | History list / start | Filter `archived`; most recent first; create needs `Idempotency-Key` |
+| GET / PATCH / DELETE | `/conversations/{conversationId}` | Read / rename, archive, unarchive / delete permanently | `If-Match` on writes |
+| GET / POST | `/conversations/{conversationId}/messages` | Messages newest first / ask (SSE stream) | Resending the same `clientMessageId` replays, never re-asks |
+| GET | `/conversations/{conversationId}/messages/{messageId}` | One message | Recovery after a dropped stream |
+| POST | `.../messages/{messageId}/cancel` | Stop a running answer | Idempotent |
+| POST | `.../messages/{messageId}/retry` | Regenerate the latest failed or cancelled answer (SSE) | `If-Match`; new quota unit |
+| GET | `/suggested-prompts` | Up to 6 starter questions | Rule-based from records; no AI call |
+| POST | `/actions/{actionId}/confirm` · `/reject` | Execute or decline a suggested action | `If-Match`; confirm re-validates everything |
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Scope | Answers use only this property's records and its clean, current document versions, plus the curated maintenance guidance; conversations belong to one user and one property |
+| Consent | `AI_DOCUMENT_PROCESSING` covers the assistant (questions and document passages are sent to OpenAI); without it `403 AI_CONSENT_REQUIRED` |
+| Personal data | Never sent to the AI: names, email, address lines, ZIP, serial and policy numbers. Email addresses and phone numbers typed in questions are masked first. Context uses city, state, property type and year, item names/brands/models, dates and statuses |
+| Quota | `AI_QUESTIONS_MONTHLY` (working limits Free 5, Premium 100, Property Pro 300); one unit reserved per question, charged when the answer completes or is cancelled, released on failure; month follows the user's time zone |
+| Limits | Question ≤ 2,000 characters; 100 questions per conversation (`409 CONVERSATION_FULL`); one running answer per conversation (`409 ANSWER_IN_PROGRESS`); the last 10 messages are sent as history; per-user rate limit and a global daily spend cap (`SPEND_LIMIT_REACHED`) |
+| Streaming | Server-Sent Events; heartbeats every 15 s; provisional `delta` text is replaced by the validated `done` content; errors before streaming are normal JSON responses |
+| Sources | Each `[n]` marker must match a source the server supplied for this question; others are removed. Document sources carry page numbers and open via the slice 3 download link |
+| Uncertainty | `grounding` = `GROUNDED`, `GENERAL` or `UNCERTAIN`; the app labels general and uncertain answers. Structured records outrank document text when they disagree |
+| Safety | Gas, electrical, fire and structural topics set `safetyNotice`: recommend a licensed professional, no do-it-yourself repair steps; emergencies (gas smell, fire, sparking) tell the user to leave and call 911 or the utility |
+| Prompt injection | Document text and questions are data; the model has no tools, no SQL and no URLs to fetch; output must match a fixed schema |
+| Actions | Allowlist: `CREATE_MAINTENANCE_TASK` only, at most 3 per answer, expire after 24 hours. Nothing changes until the owner confirms; confirm re-checks permission, archived/retired state and plan limits, and validates like `POST /maintenance/tasks` |
+| Archive and delete | Archived conversations are read-only (`409 CONVERSATION_ARCHIVED`) until unarchived; delete removes messages and actions permanently but keeps tasks already created |
+| Archived property | History readable; asking, retrying and confirming return `409 PROPERTY_ARCHIVED` |
+| AI outage | The rest of the app keeps working; answers fail with a retryable `AI_PROVIDER_UNAVAILABLE` or `TIMEOUT` and no quota is charged |
+
+### Decisions (approved 2026-12-11)
+
+1. **Schema change V24** (applied): messages get `status`, `error_code`, `grounding`, `safety_notice`, `client_message_id`, `reply_to_message_id` (one answer per question, one running answer per conversation, safe resend); executed actions record `task_id` (same-property foreign key).
+2. **Streaming over Server-Sent Events** in the POST response (works with Expo's streaming `fetch`), with recovery by GET; the answer continues server-side if the app disconnects.
+3. **Existing `AI_DOCUMENT_PROCESSING` consent covers the assistant**, so its consent text must mention questions as well as documents (no new consent type).
+4. **Quota is charged for completed and cancelled answers** (the provider was already paid), released for failures.
+5. **Limits**: 2,000-character questions, 100 questions per conversation, last 10 messages as history, 3 actions per answer, 24-hour action expiry.
+6. **Grounding labels and safety notice** as defined above.
+7. **Permanent delete of conversations** by the user (privacy), alongside archive.
+8. **Only one action type** (`CREATE_MAINTENANCE_TASK`) in the MVP; more types need a new allowlist entry and contract change.

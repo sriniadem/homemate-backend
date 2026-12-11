@@ -495,16 +495,32 @@ CREATE INDEX ix_ai_conversations_property_user ON homemate.ai_conversations USIN
     output_tokens integer,
     content_encrypted encrypted_value NOT NULL,
     sources_encrypted encrypted_value NOT NULL,
+    status text NOT NULL DEFAULT 'COMPLETED'::text,
+    error_code text,
+    grounding text,
+    safety_notice boolean NOT NULL DEFAULT false,
+    client_message_id uuid,
+    reply_to_message_id uuid,
     PRIMARY KEY (id),
     UNIQUE (property_id, id),
     FOREIGN KEY (property_id, conversation_id) REFERENCES ai_conversations(property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
+    FOREIGN KEY (property_id, reply_to_message_id) REFERENCES ai_messages(property_id, id),
+    CHECK ((error_code = ANY (ARRAY['AI_PROVIDER_UNAVAILABLE'::text, 'TIMEOUT'::text, 'SPEND_LIMIT_REACHED'::text, 'CONTENT_BLOCKED'::text, 'INTERNAL'::text]))),
+    CHECK (((status = 'FAILED'::text) = (error_code IS NOT NULL))),
+    CHECK ((grounding = ANY (ARRAY['GROUNDED'::text, 'GENERAL'::text, 'UNCERTAIN'::text]))),
+    CHECK ((((role = 'ASSISTANT'::text) AND (status = 'COMPLETED'::text)) = (grounding IS NOT NULL))),
     CHECK ((input_tokens >= 0)),
     CHECK ((output_tokens >= 0)),
     CHECK ((role = ANY (ARRAY['USER'::text, 'ASSISTANT'::text]))),
+    CHECK ((((role = 'USER'::text) AND (status = 'COMPLETED'::text) AND (client_message_id IS NOT NULL) AND (reply_to_message_id IS NULL) AND (NOT safety_notice)) OR ((role = 'ASSISTANT'::text) AND (client_message_id IS NULL) AND (reply_to_message_id IS NOT NULL)))),
+    CHECK ((status = ANY (ARRAY['STREAMING'::text, 'COMPLETED'::text, 'FAILED'::text, 'CANCELLED'::text]))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_ai_messages_conversation ON homemate.ai_messages USING btree (property_id, conversation_id, created_at);
+CREATE UNIQUE INDEX ux_ai_messages_client_message ON homemate.ai_messages USING btree (conversation_id, client_message_id) WHERE (client_message_id IS NOT NULL);
+CREATE UNIQUE INDEX ux_ai_messages_one_streaming ON homemate.ai_messages USING btree (conversation_id) WHERE (status = 'STREAMING'::text);
+CREATE UNIQUE INDEX ux_ai_messages_reply_to ON homemate.ai_messages USING btree (reply_to_message_id) WHERE (reply_to_message_id IS NOT NULL);
 ```
 
 ## ai_actions
@@ -521,18 +537,22 @@ CREATE INDEX ix_ai_messages_conversation ON homemate.ai_messages USING btree (pr
     expires_at timestamp with time zone NOT NULL,
     executed_at timestamp with time zone,
     payload_encrypted encrypted_value NOT NULL,
+    task_id uuid,
     PRIMARY KEY (id),
     UNIQUE (property_id, id),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (property_id, message_id) REFERENCES ai_messages(property_id, id),
     FOREIGN KEY (requested_by) REFERENCES users(id),
+    FOREIGN KEY (property_id, task_id) REFERENCES maintenance_tasks(property_id, id),
     CHECK ((action_type = 'CREATE_MAINTENANCE_TASK'::text)),
     CHECK (((status = 'EXECUTED'::text) = (executed_at IS NOT NULL))),
+    CHECK (((status = 'EXECUTED'::text) = (task_id IS NOT NULL))),
     CHECK ((status = ANY (ARRAY['PENDING'::text, 'EXECUTED'::text, 'REJECTED'::text, 'EXPIRED'::text]))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_ai_actions_message ON homemate.ai_actions USING btree (property_id, message_id);
 CREATE INDEX ix_ai_actions_pending_expiry ON homemate.ai_actions USING btree (expires_at) WHERE (status = 'PENDING'::text);
+CREATE UNIQUE INDEX ux_ai_actions_task ON homemate.ai_actions USING btree (task_id) WHERE (task_id IS NOT NULL);
 ```
 
 ## expenses
