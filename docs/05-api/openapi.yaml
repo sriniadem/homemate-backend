@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.6.0
+  version: 1.7.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
@@ -12,6 +12,7 @@ info:
     Slice 5 (approved 2026-12-11): FR-08 maintenance.
     Slice 6 (approved 2026-12-11): FR-09 AI assistant.
     Slice 7 (approved 2026-12-11): FR-10 expenses.
+    Slice 8 (approved 2026-12-16): FR-11 notifications.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -44,6 +45,8 @@ tags:
     description: FR-09 — property-aware questions with cited, streamed answers and confirmed actions
   - name: Expenses
     description: FR-10 — manual expenses, receipts and monthly/yearly totals (no payment processing)
+  - name: Notifications
+    description: FR-11 — reminders, inbox and read state, preferences and push devices
 
 paths:
   /users/me:
@@ -2286,6 +2289,204 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 8: FR-11 notifications =======================
+  /notifications:
+    get:
+      tags: [Notifications]
+      operationId: listNotifications
+      summary: Notification inbox across the caller's properties
+      description: |
+        Delivered notifications only, newest first (sentAt descending, then id). Cursor pagination: pass
+        nextCursor from the previous page; new arrivals never shift later pages. Notifications of properties the
+        caller can no longer access are excluded.
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema: { type: boolean, default: false }
+        - name: propertyId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: cursor
+          in: query
+          description: Opaque value from the previous page's nextCursor.
+          schema: { type: string, maxLength: 200 }
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page of notifications
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationCursorPageEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /notifications/unread-count:
+    get:
+      tags: [Notifications]
+      operationId: getUnreadNotificationCount
+      summary: Unread count for the app badge
+      responses:
+        '200':
+          description: Unread count
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnreadCountEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /notifications/{notificationId}/read:
+    parameters:
+      - $ref: '#/components/parameters/NotificationId'
+    post:
+      tags: [Notifications]
+      operationId: markNotificationRead
+      summary: Mark one notification as read
+      description: Idempotent; already read keeps its original readAt.
+      responses:
+        '200':
+          description: Notification
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: markAllNotificationsRead
+      summary: Mark all delivered notifications as read
+      description: Optionally only one property's, and only those delivered at or before `upTo` (defaults to now), so items arriving meanwhile stay unread.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MarkAllReadRequest' }
+      responses:
+        '200':
+          description: Number marked and the new unread count
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MarkAllReadEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /users/me/notification-preferences:
+    get:
+      tags: [Notifications]
+      operationId: getNotificationPreferences
+      summary: Get notification preferences
+      responses:
+        '200':
+          description: Preferences
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationPreferencesEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Notifications]
+      operationId: updateNotificationPreferences
+      summary: Update notification preferences
+      description: |
+        Merge-patch. Turning a reminder type off cancels its scheduled reminders and stops new ones; turning it on
+        again schedules reminders for future dates only. pushEnabled=false keeps the in-app inbox but sends no pushes.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationPreferencesUpdateRequest' }
+      responses:
+        '200':
+          description: Updated preferences
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationPreferencesEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /users/me/devices:
+    get:
+      tags: [Notifications]
+      operationId: listDevices
+      summary: List the caller's active push devices
+      description: Push tokens are never returned.
+      responses:
+        '200':
+          description: Devices
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceListEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [Notifications]
+      operationId: registerDevice
+      summary: Register or refresh this device's push token
+      description: |
+        Call after sign-in, when the OS grants permission and whenever the Expo push token changes. Upsert by token
+        (matched through its keyed hash): a token registered to another account moves to the caller, and a
+        disabled device is re-enabled. At most 10 active devices per user; registering an 11th disables the least
+        recently registered. The token is stored encrypted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceRegistrationRequest' }
+      responses:
+        '200':
+          description: Device registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /users/me/devices/{deviceId}:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    delete:
+      tags: [Notifications]
+      operationId: unregisterDevice
+      summary: Stop pushes to a device (sign-out)
+      description: Disables the device and deletes its stored token. Idempotent.
+      responses:
+        '204':
+          description: Unregistered
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     cognito:
@@ -2364,6 +2565,16 @@ components:
       schema: { type: string, format: uuid }
     ExpenseId:
       name: expenseId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DeviceId:
+      name: deviceId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -4184,3 +4395,155 @@ components:
         - type: object
           properties:
             data: { $ref: '#/components/schemas/ExpenseSummary' }
+
+    # ---------- Notifications (FR-11) ----------
+    NotificationKind:
+      type: string
+      description: |
+        MAINTENANCE_DUE_SOON (3 days before the due date), MAINTENANCE_OVERDUE (the day after the due date),
+        WARRANTY_EXPIRING (30 and 7 days before expiry), INSPECTION_READY, INSPECTION_FAILED, DOCUMENT_REJECTED.
+      enum: [MAINTENANCE_DUE_SOON, MAINTENANCE_OVERDUE, WARRANTY_EXPIRING, INSPECTION_READY, INSPECTION_FAILED, DOCUMENT_REJECTED]
+    NotificationTargetType:
+      type: string
+      enum: [MAINTENANCE_TASK, WARRANTY, INSPECTION_ANALYSIS, DOCUMENT]
+    NotificationTarget:
+      type: object
+      required: [type, id]
+      description: Deep-link target; the app re-checks access when opening it and shows "no longer available" on 404.
+      properties:
+        type: { $ref: '#/components/schemas/NotificationTargetType' }
+        id: { type: string, format: uuid }
+    Notification:
+      type: object
+      required: [id, kind, title, body, sentAt, read]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: '#/components/schemas/NotificationKind' }
+        propertyId: { type: [string, 'null'], format: uuid }
+        title:
+          type: string
+          maxLength: 120
+          description: Generic, non-sensitive title (also used on the lock screen), e.g. "Maintenance reminder".
+        body:
+          type: string
+          description: In-app detail, e.g. the task title and due date; stored encrypted and never sent in push payloads.
+        target:
+          oneOf:
+            - $ref: '#/components/schemas/NotificationTarget'
+            - type: 'null'
+        sentAt: { type: string, format: date-time }
+        read: { type: boolean }
+        readAt: { type: [string, 'null'], format: date-time }
+    UnreadCount:
+      type: object
+      required: [unread]
+      properties:
+        unread: { type: integer, minimum: 0 }
+    MarkAllReadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        propertyId: { type: [string, 'null'], format: uuid }
+        upTo: { type: string, format: date-time }
+    MarkAllReadResult:
+      type: object
+      required: [marked, unread]
+      properties:
+        marked: { type: integer, minimum: 0 }
+        unread: { type: integer, minimum: 0 }
+    NotificationPreferences:
+      type: object
+      required: [maintenanceEnabled, warrantyEnabled, pushEnabled, updatedAt, version]
+      description: Inspection and document results are always delivered to the inbox (and pushed if pushEnabled).
+      properties:
+        maintenanceEnabled: { type: boolean }
+        warrantyEnabled: { type: boolean }
+        pushEnabled: { type: boolean }
+        updatedAt: { type: string, format: date-time }
+        version: { $ref: '#/components/schemas/Version' }
+    NotificationPreferencesUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        maintenanceEnabled: { type: boolean }
+        warrantyEnabled: { type: boolean }
+        pushEnabled: { type: boolean }
+    DevicePlatform:
+      type: string
+      enum: [IOS, ANDROID]
+    DeviceRegistrationRequest:
+      type: object
+      additionalProperties: false
+      required: [pushToken, platform]
+      properties:
+        pushToken:
+          type: string
+          maxLength: 200
+          pattern: '^ExponentPushToken\[[A-Za-z0-9_-]{1,180}\]$'
+          description: Expo push token; never logged or returned.
+        platform: { $ref: '#/components/schemas/DevicePlatform' }
+    Device:
+      type: object
+      required: [id, platform, registeredAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        platform: { $ref: '#/components/schemas/DevicePlatform' }
+        registeredAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    NotificationEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Notification' }
+    NotificationCursorPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items, nextCursor]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Notification' }
+                nextCursor: { type: [string, 'null'], description: Null on the last page. }
+    UnreadCountEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/UnreadCount' }
+    MarkAllReadEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/MarkAllReadResult' }
+    NotificationPreferencesEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/NotificationPreferences' }
+    DeviceEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Device' }
+    DeviceListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 10
+                  items: { $ref: '#/components/schemas/Device' }

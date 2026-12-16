@@ -605,16 +605,18 @@ CREATE INDEX ix_expenses_task ON homemate.expenses USING btree (property_id, tas
     user_id uuid NOT NULL,
     platform text NOT NULL,
     disabled_at timestamp with time zone,
-    push_token_encrypted encrypted_value NOT NULL,
-    push_token_hmac bytea NOT NULL,
+    push_token_encrypted encrypted_value,
+    push_token_hmac bytea,
+    registered_at timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (id),
     UNIQUE (push_token_hmac),
     FOREIGN KEY (user_id) REFERENCES users(id),
     CHECK ((platform = ANY (ARRAY['IOS'::text, 'ANDROID'::text]))),
     CHECK ((octet_length(push_token_hmac) = 32)),
+    CHECK ((((disabled_at IS NULL) = (push_token_encrypted IS NOT NULL)) AND ((disabled_at IS NULL) = (push_token_hmac IS NOT NULL)))),
     CHECK ((version >= 0))
 -- indexes
-CREATE INDEX ix_devices_user_active ON homemate.devices USING btree (user_id) WHERE (disabled_at IS NULL);
+CREATE INDEX ix_devices_user_active ON homemate.devices USING btree (user_id, registered_at) WHERE (disabled_at IS NULL);
 ```
 
 ## notification_preferences
@@ -649,17 +651,28 @@ CREATE INDEX ix_devices_user_active ON homemate.devices USING btree (user_id) WH
     read_at timestamp with time zone,
     status text NOT NULL DEFAULT 'PENDING'::text,
     body_encrypted encrypted_value NOT NULL,
+    target_type text,
+    target_id uuid,
+    sent_at timestamp with time zone,
     PRIMARY KEY (id),
     UNIQUE (dedup_key),
     FOREIGN KEY (property_id) REFERENCES properties(id),
     FOREIGN KEY (user_id) REFERENCES users(id),
+    CHECK (((char_length(dedup_key) >= 1) AND (char_length(dedup_key) <= 200))),
+    CHECK ((kind = ANY (ARRAY['MAINTENANCE_DUE_SOON'::text, 'MAINTENANCE_OVERDUE'::text, 'WARRANTY_EXPIRING'::text, 'INSPECTION_READY'::text, 'INSPECTION_FAILED'::text, 'DOCUMENT_REJECTED'::text]))),
+    CHECK (((read_at IS NULL) OR (sent_at IS NOT NULL))),
+    CHECK (((status = ANY (ARRAY['SENT'::text, 'FAILED'::text])) = (sent_at IS NOT NULL))),
     CHECK ((status = ANY (ARRAY['PENDING'::text, 'SENT'::text, 'FAILED'::text, 'CANCELLED'::text]))),
+    CHECK (((target_type IS NULL) = (target_id IS NULL))),
+    CHECK ((target_type = ANY (ARRAY['MAINTENANCE_TASK'::text, 'WARRANTY'::text, 'INSPECTION_ANALYSIS'::text, 'DOCUMENT'::text]))),
+    CHECK (((char_length(title) >= 1) AND (char_length(title) <= 120))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_notifications_pending_schedule ON homemate.notifications USING btree (scheduled_at) WHERE (status = 'PENDING'::text);
+CREATE INDEX ix_notifications_pending_target ON homemate.notifications USING btree (target_type, target_id) WHERE (status = 'PENDING'::text);
 CREATE INDEX ix_notifications_property ON homemate.notifications USING btree (property_id) WHERE (property_id IS NOT NULL);
-CREATE INDEX ix_notifications_user_inbox ON homemate.notifications USING btree (user_id, created_at DESC);
-CREATE INDEX ix_notifications_user_unread ON homemate.notifications USING btree (user_id) WHERE (read_at IS NULL);
+CREATE INDEX ix_notifications_user_inbox ON homemate.notifications USING btree (user_id, sent_at DESC, id DESC) WHERE (sent_at IS NOT NULL);
+CREATE INDEX ix_notifications_user_unread ON homemate.notifications USING btree (user_id) WHERE ((sent_at IS NOT NULL) AND (read_at IS NULL));
 ```
 
 ## plans

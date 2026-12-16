@@ -1,6 +1,6 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–7 approved (2026-12-11).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–8 approved (2026-12-16).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
@@ -11,7 +11,8 @@ Status: **Slices 1–7 approved (2026-12-11).** Machine-readable contract: [open
 | 5 | FR-08 Maintenance | Approved 2026-12-11 — section 15 |
 | 6 | FR-09 AI assistant | Approved 2026-12-11 — section 16 |
 | 7 | FR-10 Expenses | Approved 2026-12-11 — section 17 |
-| 8+ | FR-03, FR-11, FR-12 | Pending |
+| 8 | FR-11 Notifications | Approved 2026-12-16 — section 18 |
+| 9+ | FR-03, FR-12 | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -474,3 +475,61 @@ Attaching a receipt: create a `RECEIPT` document and upload the file (slice 3), 
 4. **Hard delete** of expenses (PRD: save/edit/delete), keeping the receipt in the vault.
 5. **Retired or archived items can still be linked**, unlike tasks, because expenses record the past.
 6. **Summary shape**: one call per month or year, with category and month breakdowns; yearly tax exports (CSV/PDF) are out of the MVP.
+
+## 18. Slice 8 — FR-11 notifications (approved 2026-12-16)
+
+### Delivery
+
+```mermaid
+sequenceDiagram
+    participant Src as Task / warranty / job change
+    participant DB as notifications
+    participant Sch as Scheduler (EventBridge, every 15 min)
+    participant Expo as Expo Push
+    participant App
+    Src->>DB: upsert PENDING reminder (dedup key = kind:target:date), cancel outdated ones
+    Sch->>DB: due PENDING rows (scheduledAt ≤ now), re-check preferences and access
+    Sch->>DB: SENT + sentAt (visible in inbox)
+    Sch->>Expo: generic title, no details, data = {notificationId}
+    Expo-->>App: push on lock screen
+    App->>App: tap → GET /notifications → open target (access re-checked)
+    Expo-->>Sch: receipt DeviceNotRegistered → disable device, delete token
+```
+
+### Endpoints
+
+| Method | Path | Purpose | Notes |
+|---|---|---|---|
+| GET | `/notifications` | Inbox across the caller's properties | Filters `unreadOnly`, `propertyId`; newest first; **cursor pagination** (`cursor`, `size` → `nextCursor`) |
+| GET | `/notifications/unread-count` | Badge count | |
+| POST | `/notifications/{notificationId}/read` | Mark read | Idempotent |
+| POST | `/notifications/read-all` | Mark all read | Optional `propertyId`, `upTo` |
+| GET / PATCH | `/users/me/notification-preferences` | Reminder and push switches | `If-Match` on PATCH |
+| GET / PUT | `/users/me/devices` | List / register or refresh push token | Upsert by token; max 10 active |
+| DELETE | `/users/me/devices/{deviceId}` | Unregister on sign-out | Deletes the stored token; idempotent |
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Kinds and timing | `MAINTENANCE_DUE_SOON` 3 days before the due date; `MAINTENANCE_OVERDUE` the day after; `WARRANTY_EXPIRING` 30 and 7 days before expiry (same 30-day window as slice 2); all at 9:00 in the property time zone. `INSPECTION_READY`, `INSPECTION_FAILED` and `DOCUMENT_REJECTED` are sent immediately |
+| Not scheduled | Dates already passed when the task or warranty is created or changed; tasks created due within 3 days get no "due soon" reminder; completed or cancelled tasks, deleted warranties and archived properties have pending reminders cancelled |
+| Deduplication | `dedup_key` = kind : target id : date (e.g. `MAINTENANCE_DUE_SOON:{taskId}:2027-03-01`), unique; changing a due or expiry date cancels the old reminder and schedules a new one |
+| Preferences | `maintenanceEnabled`, `warrantyEnabled` turn reminder kinds off and cancel scheduled ones; `pushEnabled=false` keeps the inbox only. Inspection and document results cannot be turned off. Checked again at send time |
+| Lock-screen privacy | Push title and text are generic ("Maintenance reminder", "A task is due soon") — no property name, address, task or item names, amounts or findings. Push data carries only the notification id; details are loaded in the app after sign-in |
+| Inbox content | Title (generic, plaintext) and body (details, encrypted); `target` deep link; notifications of properties the caller can no longer access are hidden |
+| Status | `PENDING` scheduled → `SENT` (in inbox, push sent or not needed) or `FAILED` (in inbox, push failed); `CANCELLED` never shown |
+| Devices | Expo push token, validated format, stored encrypted with a keyed hash for lookup; never logged or returned. A token registered to another account moves to the caller. Disabled devices keep no token |
+| Retention | Inbox items older than 180 days are deleted by the daily cleanup |
+| Email | Not in the MVP; the `email_enabled` column stays unused and is not exposed |
+| Account deletion | Removes devices, preferences and notifications (slice 1) |
+
+### Decisions (approved 2026-12-16)
+
+1. **Schema change V26** (applied): notifications get `target_type`/`target_id`, `sent_at`, closed kind and target lists, read-only-after-delivery and length checks, and inbox indexes for cursor paging; devices get `registered_at`, and disabled devices must not keep a token (token columns become nullable).
+2. **Reminder timing**: maintenance 3 days before and the day after the due date; warranties 30 and 7 days before expiry; 9:00 property-local time.
+3. **Generic lock-screen text** with all details only inside the app.
+4. **Cursor pagination for the inbox** (the README section 8 exception for fast-growing feeds).
+5. **Result notifications always on** (inspection ready/failed, document rejected); only reminder types can be turned off.
+6. **No email channel, no per-property mute, no quiet hours** in the MVP (reminders are sent at 9:00 local).
+7. **180-day inbox retention.**
