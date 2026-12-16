@@ -11,10 +11,10 @@
 BEGIN;
 SET LOCAL search_path = homemate, public;
 
-INSERT INTO plans (id, code, name) VALUES
-  ('a0000000-0000-4000-8000-000000000001', 'FREE',         'Free'),
-  ('a0000000-0000-4000-8000-000000000002', 'PREMIUM',      'Premium'),
-  ('a0000000-0000-4000-8000-000000000003', 'PROPERTY_PRO', 'Property Pro');
+INSERT INTO plans (id, code, name, store_entitlement_id, sort_order) VALUES
+  ('a0000000-0000-4000-8000-000000000001', 'FREE',         'Free',         NULL,           0),
+  ('a0000000-0000-4000-8000-000000000002', 'PREMIUM',      'Premium',      'premium',      1),
+  ('a0000000-0000-4000-8000-000000000003', 'PROPERTY_PRO', 'Property Pro', 'property_pro', 2);
 
 INSERT INTO plan_entitlements (plan_id, feature, enabled, limit_value) VALUES
   ('a0000000-0000-4000-8000-000000000001', 'PROPERTIES',                  true,  1),

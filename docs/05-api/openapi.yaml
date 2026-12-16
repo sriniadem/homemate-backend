@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.7.0
+  version: 1.8.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
@@ -13,6 +13,7 @@ info:
     Slice 6 (approved 2026-12-11): FR-09 AI assistant.
     Slice 7 (approved 2026-12-11): FR-10 expenses.
     Slice 8 (approved 2026-12-16): FR-11 notifications.
+    Slice 9 (approved 2026-12-16): FR-12 subscriptions.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -47,6 +48,8 @@ tags:
     description: FR-10 — manual expenses, receipts and monthly/yearly totals (no payment processing)
   - name: Notifications
     description: FR-11 — reminders, inbox and read state, preferences and push devices
+  - name: Subscriptions
+    description: FR-12 — plans, server-verified entitlements, usage and the RevenueCat webhook
 
 paths:
   /users/me:
@@ -2487,8 +2490,119 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 9: FR-12 subscriptions =======================
+  /plans:
+    get:
+      tags: [Subscriptions]
+      operationId: listPlans
+      summary: Plan catalog for the comparison screen
+      description: |
+        Active plans with their limits, in display order. Prices are not returned: the app shows the store's
+        localized price from the RevenueCat SDK, using storeEntitlementId to match offerings.
+      responses:
+        '200':
+          description: Plans
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanListEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /users/me/subscription:
+    get:
+      tags: [Subscriptions]
+      operationId: getSubscription
+      summary: Current plan and subscription status
+      responses:
+        '200':
+          description: Subscription
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubscriptionEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /users/me/subscription/refresh:
+    post:
+      tags: [Subscriptions]
+      operationId: refreshSubscription
+      summary: Re-verify entitlements after a purchase or restore
+      description: |
+        Call after the RevenueCat SDK reports a purchase, restore or plan change. The server never trusts the app:
+        it reads the subscriber from the RevenueCat REST API (app user id = HomeMate user id) and updates the
+        plan. If RevenueCat is unreachable, the stored state is returned with verification PENDING and a
+        background retry is scheduled. Limited to 6 calls per minute per user.
+      responses:
+        '200':
+          description: Subscription after verification
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubscriptionEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /users/me/usage:
+    get:
+      tags: [Subscriptions]
+      operationId: getUsage
+      summary: Limits and current usage for every feature
+      description: |
+        PROPERTIES counts non-archived properties and APPLIANCES non-retired appliances across all owned properties;
+        monthly features count the current calendar month in the user's time zone; STORAGE_BYTES is the running
+        total of clean document bytes. `reserved` covers operations in progress (uploads, analyses, questions).
+      responses:
+        '200':
+          description: Usage
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsageEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /webhooks/revenuecat:
+    post:
+      tags: [Subscriptions]
+      operationId: receiveRevenueCatWebhook
+      summary: RevenueCat event webhook (server to server)
+      description: |
+        Not for the app. Authenticated by the shared secret RevenueCat sends in the Authorization header
+        (constant-time comparison; secret in AWS Secrets Manager); no Cognito token. Idempotent by event id:
+        a repeated event returns 200 and changes nothing. The event is stored (payload encrypted) and acknowledged;
+        a job then re-reads the subscriber from the RevenueCat REST API and applies the result, so out-of-order or
+        forged-looking payload values never decide entitlements. Unknown event types are stored and acknowledged.
+      security:
+        - revenueCatWebhook: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RevenueCatWebhookRequest' }
+      responses:
+        '200':
+          description: Received (new or duplicate)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookAckEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
+    revenueCatWebhook:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Shared secret configured in the RevenueCat dashboard; server-to-server only.
     cognito:
       type: http
       scheme: bearer
@@ -4547,3 +4661,138 @@ components:
                   type: array
                   maxItems: 10
                   items: { $ref: '#/components/schemas/Device' }
+
+    # ---------- Subscriptions (FR-12) ----------
+    PlanCode:
+      type: string
+      enum: [FREE, PREMIUM, PROPERTY_PRO]
+    PlanFeature:
+      type: string
+      enum: [PROPERTIES, APPLIANCES, AI_QUESTIONS_MONTHLY, INSPECTION_ANALYSES_MONTHLY, STORAGE_BYTES]
+    PlanEntitlement:
+      type: object
+      required: [feature, enabled, limit]
+      properties:
+        feature: { $ref: '#/components/schemas/PlanFeature' }
+        enabled: { type: boolean }
+        limit:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          description: Null = unlimited. STORAGE_BYTES in bytes.
+    Plan:
+      type: object
+      required: [code, name, entitlements]
+      properties:
+        code: { $ref: '#/components/schemas/PlanCode' }
+        name: { type: string }
+        storeEntitlementId:
+          type: [string, 'null']
+          description: RevenueCat entitlement identifier; null for FREE.
+        entitlements:
+          type: array
+          items: { $ref: '#/components/schemas/PlanEntitlement' }
+    SubscriptionStatus:
+      type: string
+      description: |
+        FREE: never subscribed or back on Free. ACTIVE: paid and current. GRACE: store billing retry; paid
+        limits still apply. EXPIRED: lapsed; Free limits apply. REVOKED: refunded or revoked; Free limits apply.
+      enum: [FREE, ACTIVE, GRACE, EXPIRED, REVOKED]
+    SubscriptionStore:
+      type: string
+      enum: [APP_STORE, PLAY_STORE, PROMOTIONAL]
+    Subscription:
+      type: object
+      required: [planCode, planName, status, verification, overLimitFeatures]
+      properties:
+        planCode:
+          description: The plan whose limits apply now.
+          allOf:
+            - $ref: '#/components/schemas/PlanCode'
+        planName: { type: string }
+        status: { $ref: '#/components/schemas/SubscriptionStatus' }
+        store:
+          oneOf:
+            - $ref: '#/components/schemas/SubscriptionStore'
+            - type: 'null'
+        expiresAt: { type: [string, 'null'], format: date-time, description: End of the current paid period. }
+        willRenew: { type: [boolean, 'null'] }
+        verification:
+          type: string
+          enum: [VERIFIED, PENDING]
+          description: PENDING when the last check with RevenueCat could not complete; a retry is scheduled.
+        lastVerifiedAt: { type: [string, 'null'], format: date-time }
+        overLimitFeatures:
+          type: array
+          description: Features where existing usage is above the current plan's limit (after a downgrade).
+          items: { $ref: '#/components/schemas/PlanFeature' }
+    UsageItem:
+      type: object
+      required: [feature, enabled, limit, used, reserved, overLimit]
+      properties:
+        feature: { $ref: '#/components/schemas/PlanFeature' }
+        enabled: { type: boolean }
+        limit: { type: [integer, 'null'], format: int64, minimum: 0, description: Null = unlimited. }
+        used: { type: integer, format: int64, minimum: 0 }
+        reserved: { type: integer, format: int64, minimum: 0 }
+        periodStart: { type: [string, 'null'], format: date, description: Monthly features only. }
+        resetsOn: { type: [string, 'null'], format: date, description: Monthly features only; first day of next month. }
+        overLimit: { type: boolean }
+    Usage:
+      type: object
+      required: [planCode, items]
+      properties:
+        planCode: { $ref: '#/components/schemas/PlanCode' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/UsageItem' }
+    RevenueCatWebhookRequest:
+      type: object
+      required: [event]
+      description: RevenueCat's webhook body (subset shown); other fields are accepted and stored but never trusted for entitlements.
+      properties:
+        api_version: { type: string }
+        event:
+          type: object
+          required: [id, type, app_user_id]
+          properties:
+            id: { type: string, maxLength: 200 }
+            type: { type: string, maxLength: 100, examples: [INITIAL_PURCHASE, RENEWAL, CANCELLATION, EXPIRATION, BILLING_ISSUE, PRODUCT_CHANGE, TRANSFER] }
+            app_user_id: { type: string, maxLength: 200 }
+            event_timestamp_ms: { type: integer, format: int64 }
+    WebhookAck:
+      type: object
+      required: [received, duplicate]
+      properties:
+        received: { const: true }
+        duplicate: { type: boolean }
+    PlanListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/Plan' }
+    SubscriptionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Subscription' }
+    UsageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Usage' }
+    WebhookAckEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/WebhookAck' }

@@ -1,6 +1,6 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–8 approved (2026-12-16).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Slices 1–9 approved (2026-12-16).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
@@ -12,7 +12,8 @@ Status: **Slices 1–8 approved (2026-12-16).** Machine-readable contract: [open
 | 6 | FR-09 AI assistant | Approved 2026-12-11 — section 16 |
 | 7 | FR-10 Expenses | Approved 2026-12-11 — section 17 |
 | 8 | FR-11 Notifications | Approved 2026-12-16 — section 18 |
-| 9+ | FR-03, FR-12 | Pending |
+| 9 | FR-12 Subscriptions | Approved 2026-12-16 — section 19 |
+| 10 | FR-03 Dashboard | Pending |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -533,3 +534,61 @@ sequenceDiagram
 5. **Result notifications always on** (inspection ready/failed, document rejected); only reminder types can be turned off.
 6. **No email channel, no per-property mute, no quiet hours** in the MVP (reminders are sent at 9:00 local).
 7. **180-day inbox retention.**
+
+## 19. Slice 9 — FR-12 subscriptions (approved 2026-12-16)
+
+### Purchase and verification
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant RC as RevenueCat SDK / API
+    participant Store as App Store / Google Play
+    participant API
+    App->>API: GET /plans (limits) · GET /users/me/usage
+    App->>RC: logIn(HomeMate user id), show offerings with store prices
+    App->>RC: purchase or restore
+    RC->>Store: transaction
+    App->>API: POST /users/me/subscription/refresh
+    API->>RC: GET subscriber (server API key)
+    API-->>App: 200 subscription (plan, status, verification)
+    RC->>API: POST /webhooks/revenuecat (shared secret)
+    API->>API: store event once (by event id), queue re-verification
+    API->>RC: GET subscriber → apply plan
+```
+
+### Endpoints
+
+| Method | Path | Purpose | Notes |
+|---|---|---|---|
+| GET | `/plans` | Plan comparison | Limits only; prices come from the store via RevenueCat |
+| GET | `/users/me/subscription` | Current plan and status | Includes `overLimitFeatures` |
+| POST | `/users/me/subscription/refresh` | Re-verify after purchase or restore | Server reads RevenueCat; 6 per minute |
+| GET | `/users/me/usage` | Limit, used and reserved per feature | Monthly features include `periodStart` and `resetsOn` |
+| POST | `/webhooks/revenuecat` | RevenueCat events | Shared-secret auth, no Cognito; idempotent by event id |
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Plans | `FREE`, `PREMIUM`, `PROPERTY_PRO` with PRD section 6 working limits; each paid plan maps to one RevenueCat entitlement (`premium`, `property_pro`) |
+| Trust | The app's purchase result is never trusted; only the RevenueCat REST API decides the plan. Webhook payload values are stored, not trusted |
+| Identity | RevenueCat app user id = HomeMate user id (UUID); no email or name is sent to RevenueCat |
+| Status | `ACTIVE` and `GRACE` (store billing retry) get paid limits; `EXPIRED`, `REVOKED` and `FREE` get Free limits |
+| Webhook | Constant-time secret check; event stored once (`provider_event_id` unique) with encrypted payload; `200` for duplicates and unknown types; processing re-reads the subscriber, so order of events does not matter |
+| Reconciliation | Daily job re-verifies paid and pending subscriptions; `verification: PENDING` until RevenueCat answers |
+| Quota enforcement | Atomic reservations (lock counter, check used + reserved + amount ≤ limit) so concurrent requests cannot exceed a limit; `403 PLAN_LIMIT_REACHED` with `planLimit` details opens the paywall |
+| Downgrade — data | Nothing is deleted; everything stays readable and downloadable |
+| Downgrade — counts | Over the `PROPERTIES` limit: only the oldest non-archived properties up to the limit stay writable; writes to the others return `403 PLAN_LIMIT_REACHED` (archive some to choose which stay active). Over `APPLIANCES` or `STORAGE_BYTES`: existing records stay editable; new appliances, reinstatements and uploads are blocked |
+| Downgrade — monthly | New monthly limits apply at once; usage already counted this month is kept |
+| Restore and transfer | A restore moves the purchase to the account that restored it (RevenueCat transfer); both accounts are re-verified |
+| Account deletion | Store subscriptions are not cancelled by HomeMate; the app tells the user to cancel in the store first |
+
+### Decisions (approved 2026-12-16)
+
+1. **Schema change V27** (applied): `plans.store_entitlement_id` and `sort_order`; closed feature and usage-type lists; subscriptions get `store`, `will_renew`, `last_verified_at`, `verification_pending`, and Free rows carry no store data. The demo seed is updated to match.
+2. **Server-side verification only** (refresh endpoint and webhook both re-read RevenueCat).
+3. **Downgrade policy** above (PRD section 6 proposed policy made concrete): oldest properties up to the limit stay writable; nothing deleted.
+4. **Grace period keeps paid limits.**
+5. **Restores transfer purchases** to the restoring account (RevenueCat "transfer" setting).
+6. **Open item — production plan data.** Plans and limits currently exist only in the development seed. Before paid launch, the final prices and limits must be approved and shipped as a reference-data migration.

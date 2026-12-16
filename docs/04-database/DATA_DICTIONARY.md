@@ -684,8 +684,12 @@ CREATE INDEX ix_notifications_user_unread ON homemate.notifications USING btree 
     code text NOT NULL,
     name text NOT NULL,
     active boolean NOT NULL DEFAULT true,
+    store_entitlement_id text,
+    sort_order integer NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     UNIQUE (code),
+    UNIQUE (store_entitlement_id),
+    CHECK (((code = 'FREE'::text) = (store_entitlement_id IS NULL))),
     CHECK ((version >= 0))
 ```
 
@@ -702,6 +706,7 @@ CREATE INDEX ix_notifications_user_unread ON homemate.notifications USING btree 
     PRIMARY KEY (id),
     UNIQUE (plan_id, feature),
     FOREIGN KEY (plan_id) REFERENCES plans(id),
+    CHECK ((feature = ANY (ARRAY['PROPERTIES'::text, 'APPLIANCES'::text, 'AI_QUESTIONS_MONTHLY'::text, 'INSPECTION_ANALYSES_MONTHLY'::text, 'STORAGE_BYTES'::text]))),
     CHECK ((limit_value >= 0)),
     CHECK ((version >= 0))
 -- indexes
@@ -720,12 +725,18 @@ CREATE INDEX ix_plan_entitlements_plan ON homemate.plan_entitlements USING btree
     status text NOT NULL,
     expires_at timestamp with time zone,
     provider_updated_at timestamp with time zone,
+    store text,
+    will_renew boolean,
+    last_verified_at timestamp with time zone,
+    verification_pending boolean NOT NULL DEFAULT false,
     PRIMARY KEY (id),
     UNIQUE (provider_customer_id),
     UNIQUE (user_id),
     FOREIGN KEY (plan_id) REFERENCES plans(id),
     FOREIGN KEY (user_id) REFERENCES users(id),
+    CHECK (((status <> 'FREE'::text) OR ((store IS NULL) AND (expires_at IS NULL) AND (will_renew IS NULL)))),
     CHECK ((status = ANY (ARRAY['FREE'::text, 'ACTIVE'::text, 'GRACE'::text, 'EXPIRED'::text, 'REVOKED'::text]))),
+    CHECK ((store = ANY (ARRAY['APP_STORE'::text, 'PLAY_STORE'::text, 'PROMOTIONAL'::text]))),
     CHECK ((version >= 0))
 -- indexes
 CREATE INDEX ix_subscriptions_plan ON homemate.subscriptions USING btree (plan_id);
@@ -770,6 +781,7 @@ CREATE INDEX ix_subscription_events_user ON homemate.subscription_events USING b
     CHECK ((period_end > period_start)),
     CHECK ((reserved >= 0)),
     CHECK (((usage_type <> 'STORAGE_BYTES'::text) OR ((period_start = '1970-01-01'::date) AND (period_end = '9999-12-31'::date)))),
+    CHECK ((usage_type = ANY (ARRAY['AI_QUESTIONS_MONTHLY'::text, 'INSPECTION_ANALYSES_MONTHLY'::text, 'STORAGE_BYTES'::text]))),
     CHECK ((used >= 0)),
     CHECK ((version >= 0))
 ```
