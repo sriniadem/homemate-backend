@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: HomeMate API
-  version: 1.8.0
+  version: 1.9.0
   summary: HomeMate homeowner MVP REST API
   description: |
     Step 5 REST contract.
@@ -14,6 +14,7 @@ info:
     Slice 7 (approved 2026-12-11): FR-10 expenses.
     Slice 8 (approved 2026-12-16): FR-11 notifications.
     Slice 9 (approved 2026-12-16): FR-12 subscriptions.
+    Slice 10 (approved 2026-12-16): FR-03 home dashboard. Step 5 complete: all 12 MVP modules.
     Conventions (envelope, errors, pagination, concurrency, idempotency) are defined in docs/05-api/README.md
     and apply to every module.
   license:
@@ -50,6 +51,8 @@ tags:
     description: FR-11 — reminders, inbox and read state, preferences and push devices
   - name: Subscriptions
     description: FR-12 — plans, server-verified entitlements, usage and the RevenueCat webhook
+  - name: Dashboard
+    description: FR-03 — property home dashboard and maintenance score
 
 paths:
   /users/me:
@@ -2596,6 +2599,35 @@ paths:
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  # ======================= Slice 10: FR-03 home dashboard =======================
+  /properties/{propertyId}/dashboard:
+    parameters:
+      - $ref: '#/components/parameters/PropertyId'
+    get:
+      tags: [Dashboard]
+      operationId: getDashboard
+      summary: Home dashboard for one property
+      description: |
+        One read-only call for the Home tab. Every figure is computed from this property's records only (same
+        authorization as the underlying APIs) for "today" in the property time zone. Results may be cached
+        server-side for up to 30 seconds per property and are invalidated by writes; the response itself is
+        `Cache-Control: no-store`. Archived properties return their dashboard read-only (`archived: true`).
+        No AI call is made and no quota is used.
+      responses:
+        '200':
+          description: Dashboard
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DashboardEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     revenueCatWebhook:
@@ -4796,3 +4828,122 @@ components:
         - type: object
           properties:
             data: { $ref: '#/components/schemas/WebhookAck' }
+
+    # ---------- Dashboard (FR-03) ----------
+    MaintenanceScoreBand:
+      type: string
+      description: ON_TRACK 80–100, NEEDS_ATTENTION 50–79, FALLING_BEHIND 0–49, NOT_ENOUGH_HISTORY when fewer than 3 tasks were due in the window.
+      enum: [ON_TRACK, NEEDS_ATTENTION, FALLING_BEHIND, NOT_ENOUGH_HISTORY]
+    MaintenanceScore:
+      type: object
+      required: [value, band, windowFrom, windowTo, due, onTime, late, missed]
+      description: |
+        How consistently tracked maintenance was done — not the physical condition or safety of the home.
+        Window: the 365 days before today (property time zone). Counted: tasks due in the window, except
+        cancelled ones. onTime = completed no later than 7 days after the due date; late = completed after that;
+        missed = still open. value = round(100 × onTime ÷ due); null when due < 3.
+      properties:
+        value: { type: [integer, 'null'], minimum: 0, maximum: 100 }
+        band: { $ref: '#/components/schemas/MaintenanceScoreBand' }
+        windowFrom: { type: string, format: date }
+        windowTo: { type: string, format: date }
+        due: { type: integer, minimum: 0 }
+        onTime: { type: integer, minimum: 0 }
+        late: { type: integer, minimum: 0 }
+        missed: { type: integer, minimum: 0 }
+    DashboardMaintenance:
+      type: object
+      required: [score, openTasks, overdueTasks, upcoming, suggestionCount]
+      properties:
+        score: { $ref: '#/components/schemas/MaintenanceScore' }
+        openTasks: { type: integer, minimum: 0 }
+        overdueTasks: { type: integer, minimum: 0 }
+        upcoming:
+          type: array
+          maxItems: 5
+          description: Open tasks, overdue first, then by due date and priority.
+          items: { $ref: '#/components/schemas/MaintenanceTask' }
+        suggestionCount: { type: integer, minimum: 0, description: Visible maintenance suggestions (slice 5). }
+    DashboardInventory:
+      type: object
+      required: [activeAppliances, activeHomeSystems]
+      properties:
+        activeAppliances: { type: integer, minimum: 0 }
+        activeHomeSystems: { type: integer, minimum: 0 }
+    DashboardWarranties:
+      type: object
+      required: [active, expiringSoon, unknownExpiry, nextExpiring]
+      properties:
+        active: { type: integer, minimum: 0, description: Not expired (includes expiring soon). }
+        expiringSoon: { type: integer, minimum: 0, description: Expiring within 30 days. }
+        unknownExpiry: { type: integer, minimum: 0 }
+        nextExpiring:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/Warranty' }
+    DashboardDocuments:
+      type: object
+      required: [total, recent]
+      properties:
+        total: { type: integer, minimum: 0 }
+        recent:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/Document' }
+    DashboardInspections:
+      type: object
+      required: [pendingFindings, latestAnalysis]
+      properties:
+        pendingFindings: { type: integer, minimum: 0, description: Findings awaiting the owner's review. }
+        latestAnalysis:
+          oneOf:
+            - $ref: '#/components/schemas/InspectionAnalysis'
+            - type: 'null'
+    DashboardExpenses:
+      type: object
+      required: [thisMonth, yearToDate]
+      properties:
+        thisMonth:
+          type: array
+          description: One entry per currency; empty when none.
+          items: { $ref: '#/components/schemas/CurrencyTotal' }
+        yearToDate:
+          type: array
+          items: { $ref: '#/components/schemas/CurrencyTotal' }
+    GettingStarted:
+      type: object
+      required: [hasAppliances, hasDocuments, hasInspectionReport, hasTasks, complete]
+      description: Drives the empty-state checklist (add appliance, upload inspection, create task).
+      properties:
+        hasAppliances: { type: boolean }
+        hasDocuments: { type: boolean }
+        hasInspectionReport: { type: boolean }
+        hasTasks: { type: boolean }
+        complete: { type: boolean }
+    Dashboard:
+      type: object
+      required: [propertyId, propertyName, archived, today, generatedAt, gettingStarted, maintenance, inventory, warranties, documents, inspections, expenses, suggestedPrompts]
+      properties:
+        propertyId: { type: string, format: uuid }
+        propertyName: { type: string, description: Decrypted for the owner. }
+        archived: { type: boolean }
+        today: { type: string, format: date, description: Today in the property time zone. }
+        generatedAt: { type: string, format: date-time }
+        gettingStarted: { $ref: '#/components/schemas/GettingStarted' }
+        maintenance: { $ref: '#/components/schemas/DashboardMaintenance' }
+        inventory: { $ref: '#/components/schemas/DashboardInventory' }
+        warranties: { $ref: '#/components/schemas/DashboardWarranties' }
+        documents: { $ref: '#/components/schemas/DashboardDocuments' }
+        inspections: { $ref: '#/components/schemas/DashboardInspections' }
+        expenses: { $ref: '#/components/schemas/DashboardExpenses' }
+        suggestedPrompts:
+          type: array
+          maxItems: 3
+          description: Rule-based starter questions for the AI assistant (slice 6); empty without AI consent.
+          items: { $ref: '#/components/schemas/AiSuggestedPrompt' }
+    DashboardEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Dashboard' }

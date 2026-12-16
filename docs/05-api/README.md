@@ -1,6 +1,6 @@
 # HomeMate REST API contracts — Step 5
 
-Status: **Slices 1–9 approved (2026-12-16).** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+Status: **Step 5 approved (2026-12-16): slices 1–10 cover all 12 MVP modules.** Machine-readable contract: [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
 | Slice | Module | Status |
 |---|---|---|
@@ -13,7 +13,7 @@ Status: **Slices 1–9 approved (2026-12-16).** Machine-readable contract: [open
 | 7 | FR-10 Expenses | Approved 2026-12-11 — section 17 |
 | 8 | FR-11 Notifications | Approved 2026-12-16 — section 18 |
 | 9 | FR-12 Subscriptions | Approved 2026-12-16 — section 19 |
-| 10 | FR-03 Dashboard | Pending |
+| 10 | FR-03 Dashboard | Approved 2026-12-16 — section 20 |
 
 The conventions below apply to every module. Later slices add paths to `openapi.yaml` and reuse its shared components.
 
@@ -592,3 +592,43 @@ sequenceDiagram
 4. **Grace period keeps paid limits.**
 5. **Restores transfer purchases** to the restoring account (RevenueCat "transfer" setting).
 6. **Open item — production plan data.** Plans and limits currently exist only in the development seed. Before paid launch, the final prices and limits must be approved and shipped as a reference-data migration.
+
+## 20. Slice 10 — FR-03 home dashboard (approved 2026-12-16)
+
+### Endpoint
+
+| Method | Path | Purpose | Notes |
+|---|---|---|---|
+| GET | `/properties/{propertyId}/dashboard` | Everything on the Home tab in one call | Read-only; no AI call; server cache ≤ 30 s per property, invalidated by writes; `Cache-Control: no-store` |
+
+Sections: getting-started checklist, maintenance (score, open and overdue counts, next 5 tasks, suggestion count), inventory (active appliances and home systems), warranties (active, expiring within 30 days, unknown expiry, next 3 expiring), documents (total, 3 most recent), inspections (pending findings, latest analysis), expenses (this month and year to date per currency) and up to 3 suggested AI questions.
+
+### Maintenance score
+
+| Topic | Rule |
+|---|---|
+| Meaning | How consistently **tracked** maintenance was done. It is not a rating of the home's condition or safety, and the app says so next to the score |
+| Window | The 365 days before today (property time zone), rolling |
+| Counted | Tasks due in the window, except cancelled ones |
+| On time / late / missed | Completed no later than 7 days after the due date / completed later / still open |
+| Value | `round(100 × onTime ÷ due)`; `null` with band `NOT_ENOUGH_HISTORY` when fewer than 3 tasks were due |
+| Bands | 80–100 `ON_TRACK`, 50–79 `NEEDS_ATTENTION`, 0–49 `FALLING_BEHIND` |
+| Example | 4 due, 2 on time, 1 late, 1 missed → 50, `NEEDS_ATTENTION` |
+
+### Rules
+
+| Topic | Rule |
+|---|---|
+| Consistency | Every count uses the same definitions as the module APIs (e.g. "expiring soon" = 30 days, overdue = before today in the property time zone), so the dashboard always matches the lists it links to |
+| Isolation | One property per call; views filter by `property_id` only after the owner check; nothing from other properties is ever included |
+| Empty state | All counts 0, lists empty, score `NOT_ENOUGH_HISTORY`, `gettingStarted` shows add appliance / upload inspection report / create task |
+| Archived property | Dashboard readable with `archived: true` |
+| AI | Suggested questions are rule-based (slice 6) and omitted without AI consent; no quota used |
+| Performance | One request; target p95 under 1 s (architecture performance targets) |
+
+### Decisions (approved 2026-12-16)
+
+1. **Schema change V28** (applied): `dashboard_counts` now includes archived properties and adds active home systems and warranties expiring within 30 days; new view `dashboard_maintenance_activity` computes the score inputs in SQL.
+2. **Maintenance score definition** above, including the 12-month rolling window (the PRD's pending "maintenance score window"), the 7-day on-time allowance, the 3-task minimum and the bands.
+3. **Single dashboard call** with fixed list sizes (5 tasks, 3 warranties, 3 documents, 3 prompts) instead of several calls.
+4. **No personalised AI suggestions on the dashboard** in the MVP; only rule-based prompts and the maintenance suggestion count.
