@@ -1,6 +1,7 @@
 # Contract-first code generation spike (Step 6, decision 3)
 
-Date: 2026-12-23. Status: spike result, for review at the Phase A review. Nothing is wired into the build yet.
+Date: 2026-12-23. Status: **approved 2026-12-23** — openapi-generator is adopted for Step 7 as recommended below
+(wired into the build with the first Step 7 endpoints; nothing is generated in Step 6).
 
 ## Question
 

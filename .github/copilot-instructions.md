@@ -156,7 +156,7 @@ Before implementing a feature:
 - Step 3: System architecture — Approved
 - Step 4: Database design — Created and validated locally (PostgreSQL 17 + pgvector: migrate, validate, demo seed, constraint checks); load and concurrency testing pending
 - Step 5: REST API contracts — Approved (2026-12-16; 10 slices covering all 12 MVP modules, see docs/05-api)
-- Step 6: Project setup — Pending
+- Step 6: Project setup — In progress (started 2026-12-23; phases: 0 toolchain, A backend skeleton, B mobile skeleton, C infrastructure layout, D CI)
 - Step 7: Backend implementation — Pending
 - Step 8: Mobile implementation — Pending
 - Step 9: AI integration — Pending
