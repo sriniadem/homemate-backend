@@ -43,5 +43,30 @@ services:
     command: ["migrate"]
     profiles: ["tools"]
 
+  # Backend in a container (normally run from the IDE or ./mvnw with the local profile):
+  #   docker compose --profile app up -d --build api
+  # Applies pending migrations to the database above on start. Development keys come from .env.
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB}
+      DB_USERNAME: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      FLYWAY_ENABLED: "true"
+      JWT_ISSUER: ${DEV_JWT_ISSUER:-http://localhost/homemate-dev}
+      # Empty until `node scripts/dev-setup.mjs` has run; the API then refuses to start with a clear message.
+      # (No ${VAR:?} guards: compose would reject every command, including `up -d db`.)
+      JWT_PUBLIC_KEY: ${DEV_JWT_PUBLIC_KEY:-}
+      JWT_CLIENT_IDS: ${DEV_JWT_CLIENT_ID:-homemate-mobile-dev}
+      CRYPTO_PROVIDER: local
+      CRYPTO_LOCAL_KEK: ${DEV_CRYPTO_KEK:-}
+      CRYPTO_LOCAL_BLIND_INDEX_KEY: ${DEV_CRYPTO_BLIND_INDEX_KEY:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    profiles: ["app"]
+
 volumes:
   homemate-db-data:

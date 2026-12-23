@@ -1,0 +1,28 @@
+# Local development profile: ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+# Reads the git-ignored .env file (created by: node scripts/dev-setup.mjs). Never used in deployed environments.
+spring:
+  config:
+    import: optional:file:.env[.properties]
+  datasource:
+    url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/${POSTGRES_DB}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+  flyway:
+    enabled: true
+
+logging:
+  structured:
+    format:
+      console: ""
+
+homemate:
+  security:
+    jwt:
+      issuer: ${DEV_JWT_ISSUER:http://localhost/homemate-dev}
+      public-key: ${DEV_JWT_PUBLIC_KEY}
+      client-ids: ${DEV_JWT_CLIENT_ID:homemate-mobile-dev}
+  crypto:
+    provider: local
+    local:
+      kek: ${DEV_CRYPTO_KEK}
+      blind-index-key: ${DEV_CRYPTO_BLIND_INDEX_KEY}

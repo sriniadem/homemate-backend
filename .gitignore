@@ -16,3 +16,13 @@ hs_err_pid*
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Maven wrapper download, tool output
+.mvn/wrapper/maven-wrapper.jar
+HELP.md
+.apt_generated/
+.classpath
+.factorypath
+.project
+.settings/
+node_modules/

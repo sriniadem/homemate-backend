@@ -1,0 +1,80 @@
+# HomeMate backend — base configuration. Environment-specific values come from environment variables
+# (AWS Secrets Manager in deployed environments, .env for local development). No secrets in this file.
+spring:
+  application:
+    name: homemate-backend
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    hikari:
+      # Bounded pool (database standards); tune with load tests.
+      maximum-pool-size: ${DB_POOL_MAX:10}
+      minimum-idle: 2
+      # Hikari takes milliseconds: 5 s and 30 min.
+      connection-timeout: 5000
+      max-lifetime: 1800000
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Never let Hibernate change the schema; Flyway owns it.
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: homemate
+        jdbc.time_zone: UTC
+  flyway:
+    # Deployed environments run migrations as a separate, controlled step with the migration role.
+    enabled: ${FLYWAY_ENABLED:false}
+    schemas: homemate
+    default-schema: homemate
+    create-schemas: true
+    locations: classpath:db/migration
+    validate-migration-naming: true
+  cache:
+    type: caffeine
+  mvc:
+    problemdetails:
+      enabled: false
+  jackson:
+    default-property-inclusion: always
+
+server:
+  shutdown: graceful
+  error:
+    whitelabel:
+      enabled: false
+  max-http-request-header-size: 16KB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+homemate:
+  security:
+    jwt:
+      # Cognito user pool issuer, e.g. https://cognito-idp.us-east-2.amazonaws.com/<pool-id>
+      issuer: ${JWT_ISSUER}
+      # Cognito: <issuer>/.well-known/jwks.json. Local development uses public-key instead.
+      jwk-set-uri: ${JWT_JWK_SET_URI:}
+      public-key: ${JWT_PUBLIC_KEY:}
+      client-ids: ${JWT_CLIENT_IDS}
+  crypto:
+    # local (development and tests only) or kms (Step 10).
+    provider: ${CRYPTO_PROVIDER}
+    key-cache-ttl: 5m
+    local:
+      kek: ${CRYPTO_LOCAL_KEK:}
+      blind-index-key: ${CRYPTO_LOCAL_BLIND_INDEX_KEY:}

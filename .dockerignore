@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+target
+docs
+scripts
+*.md
+.idea
+.vscode
+node_modules

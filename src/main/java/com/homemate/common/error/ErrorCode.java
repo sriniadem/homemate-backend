@@ -1,0 +1,58 @@
+package com.homemate.common.error;
+
+import org.springframework.http.HttpStatus;
+
+/**
+ * Error codes of the approved REST contract (docs/05-api/openapi.yaml, schema ErrorCode) with their HTTP status.
+ * ErrorCodeContractTest keeps this list identical to the contract.
+ */
+public enum ErrorCode {
+
+	VALIDATION_FAILED(HttpStatus.BAD_REQUEST),
+	MALFORMED_REQUEST(HttpStatus.BAD_REQUEST),
+	PRECONDITION_MISSING(HttpStatus.BAD_REQUEST),
+	CONSENT_REQUIRED(HttpStatus.BAD_REQUEST),
+	POLICY_VERSION_MISMATCH(HttpStatus.BAD_REQUEST),
+	UNAUTHENTICATED(HttpStatus.UNAUTHORIZED),
+	ACCOUNT_DELETING(HttpStatus.FORBIDDEN),
+	ACCOUNT_DISABLED(HttpStatus.FORBIDDEN),
+	REAUTHENTICATION_REQUIRED(HttpStatus.FORBIDDEN),
+	PLAN_LIMIT_REACHED(HttpStatus.FORBIDDEN),
+	NOT_FOUND(HttpStatus.NOT_FOUND),
+	USER_NOT_REGISTERED(HttpStatus.NOT_FOUND),
+	VERSION_CONFLICT(HttpStatus.CONFLICT),
+	IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT),
+	IDEMPOTENCY_REQUEST_IN_PROGRESS(HttpStatus.CONFLICT),
+	PROPERTY_ARCHIVED(HttpStatus.CONFLICT),
+	ITEM_RETIRED(HttpStatus.CONFLICT),
+	UPLOAD_EXPIRED(HttpStatus.CONFLICT),
+	UPLOAD_NOT_RECEIVED(HttpStatus.CONFLICT),
+	UPLOAD_NOT_CANCELLABLE(HttpStatus.CONFLICT),
+	AI_CONSENT_REQUIRED(HttpStatus.FORBIDDEN),
+	ANALYSIS_EXISTS(HttpStatus.CONFLICT),
+	ANALYSIS_NOT_RETRYABLE(HttpStatus.CONFLICT),
+	RETRY_LIMIT_REACHED(HttpStatus.CONFLICT),
+	ANALYSIS_NOT_CANCELLABLE(HttpStatus.CONFLICT),
+	FINDING_HAS_TASK(HttpStatus.CONFLICT),
+	FINDING_NOT_ACCEPTED(HttpStatus.CONFLICT),
+	TASK_NOT_OPEN(HttpStatus.CONFLICT),
+	CONVERSATION_ARCHIVED(HttpStatus.CONFLICT),
+	CONVERSATION_FULL(HttpStatus.CONFLICT),
+	ANSWER_IN_PROGRESS(HttpStatus.CONFLICT),
+	MESSAGE_NOT_RETRYABLE(HttpStatus.CONFLICT),
+	ACTION_NOT_PENDING(HttpStatus.CONFLICT),
+	ACTION_EXPIRED(HttpStatus.CONFLICT),
+	PAYLOAD_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE),
+	RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS),
+	INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR);
+
+	private final HttpStatus status;
+
+	ErrorCode(HttpStatus status) {
+		this.status = status;
+	}
+
+	public HttpStatus status() {
+		return status;
+	}
+}
